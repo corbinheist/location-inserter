@@ -1,0 +1,7 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+LocationInserter.app/Contents/MacOS/
+LocationInserter.app/Contents/_CodeSignature/

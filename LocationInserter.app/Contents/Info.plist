@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.corbin.location-inserter</string>
+    <key>CFBundleName</key>
+    <string>LocationInserter</string>
+    <key>CFBundleExecutable</key>
+    <string>get_location</string>
+    <key>CFBundleVersion</key>
+    <string>1.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Location Inserter needs your location to insert coordinates into emails.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Location Inserter needs your location to insert coordinates into emails.</string>
+</dict>
+</plist>
