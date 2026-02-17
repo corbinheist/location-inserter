@@ -13,13 +13,16 @@ class LocationDelegate: NSObject, CLLocationManagerDelegate {
             authorized = true
             manager.startUpdatingLocation()
         case .denied, .restricted:
-            error = NSError(domain: "LocationInserter", code: 1,
+            error = NSError(
+                domain: "LocationInserter",
+                code: 1,
                 userInfo: [NSLocalizedDescriptionKey:
                     "Location Services denied. Grant access in:\n" +
-                    "  System Settings > Privacy & Security > Location Services"])
+                    "  System Settings > Privacy & Security > Location Services"]
+            )
             done = true
         case .notDetermined:
-            break  // Waiting for user response to prompt
+            break // Waiting for user response to prompt
         @unknown default:
             break
         }
@@ -33,11 +36,11 @@ class LocationDelegate: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+    func locationManager(_: CLLocationManager, didFailWithError error: Error) {
         // Ignore errors before authorization is confirmed
         guard authorized else { return }
         self.error = error
-        self.done = true
+        done = true
     }
 }
 
@@ -47,7 +50,7 @@ manager.delegate = delegate
 manager.requestWhenInUseAuthorization()
 
 let deadline = Date().addingTimeInterval(15)
-while !delegate.done && Date() < deadline {
+while !delegate.done, Date() < deadline {
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 }
 

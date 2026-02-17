@@ -5,3 +5,6 @@ __pycache__/
 .DS_Store
 LocationInserter.app/Contents/MacOS/
 LocationInserter.app/Contents/_CodeSignature/
+.pytest_cache/
+.ruff_cache/
+location-inserter-*.tar.gz
