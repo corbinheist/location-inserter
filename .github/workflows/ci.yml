@@ -15,7 +15,7 @@ jobs:
         run: make build
       - name: Verify universal binary
         run: |
-          lipo -info LocationInserter.app/Contents/MacOS/get_location | grep -q "arm64 x86_64"
+          lipo -info LocationInserter.app/Contents/MacOS/get_location | grep -q "x86_64 arm64"
 
   test:
     runs-on: macos-14
