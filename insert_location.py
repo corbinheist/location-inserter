@@ -9,16 +9,12 @@ import sys
 def get_location():
     """Get location from the Swift helper binary. Returns (lat, lon, alt)."""
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    helper = os.path.join(
-        script_dir, "LocationInserter.app", "Contents", "MacOS", "get_location"
-    )
+    helper = os.path.join(script_dir, "LocationInserter.app", "Contents", "MacOS", "get_location")
 
     if not os.path.exists(helper):
         raise RuntimeError(f"Location helper not found: {helper}")
 
-    result = subprocess.run(
-        [helper], capture_output=True, text=True, timeout=20
-    )
+    result = subprocess.run([helper], capture_output=True, text=True, timeout=20)
 
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "Location helper failed")
