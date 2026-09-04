@@ -10,7 +10,7 @@
 # @raycast.packageName Location Inserter
 
 # Documentation:
-# @raycast.description Insert current GPS coordinates and place name at cursor
+# @raycast.description Paste the signature block (name, current location, contact) at cursor
 # @raycast.author Corbin
 
 output=$(/Users/corbin/git/location-inserter/.venv/bin/python3 /Users/corbin/git/location-inserter/insert_location.py 2>&1)

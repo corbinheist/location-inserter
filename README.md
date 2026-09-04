@@ -2,19 +2,32 @@
 
 A macOS utility that surfaces your current GPS coordinates and reverse-geocoded place name in two ways:
 
-1. **At-cursor insertion** — Raycast / Automator hotkey that pastes the block into any text field.
-2. **Gmail signature sync** — keeps the location block embedded in your Gmail signature(s) up to date automatically. Mimestream and the Gmail web client pick up the change on next compose.
+1. **At-cursor insertion** — Raycast / Automator hotkey that pastes your signature block into any text field.
+2. **Gmail signature sync** — keeps the location line embedded in your Gmail signature(s) up to date automatically. Mimestream and the Gmail web client pick up the change on next compose.
 
-**Example output:**
+**Example output** (with `identity.toml` configured):
 
 ```
-47.49°N, 121.80°W, 0.00m
-Location: North Bend, United States
+---
+Ada Lovelace
+47.49°N, 121.80°W, 0.00m | North Bend, United States
++1 (555) 555 5555 | ada@example.com
+```
+
+Without `identity.toml`, only the location line is pasted:
+
+```
+47.49°N, 121.80°W, 0.00m | North Bend, United States
 ```
 
 ## How it works
 
-A Swift helper binary (`get_location.swift`) wrapped in a minimal `.app` bundle handles CoreLocation authorization and retrieves GPS coordinates. A Python script (`insert_location.py`) calls the helper, reverse-geocodes the coordinates via Nominatim, and prints the formatted result.
+A Swift helper binary (`get_location.swift`) wrapped in a minimal `.app` bundle handles CoreLocation authorization and retrieves GPS coordinates. A Python script (`insert_location.py`) calls the helper, reverse-geocodes the coordinates via Nominatim, and prints the formatted signature block. The name, phone, and email lines come from `identity.toml` (gitignored):
+
+```sh
+cp identity.toml.example identity.toml
+# Edit identity.toml with your name, phone, and email.
+```
 
 The `.app` bundle is required because macOS only shows the Location Services permission prompt to applications with a proper `Info.plist`.
 
@@ -115,23 +128,25 @@ Each `[[account]]` entry:
 
 The first run pops a browser for Google sign-in. The refresh token is stored in the macOS Keychain under the service `location-inserter-gmail`.
 
-Then edit each `signatures/<email>.html` and replace the location lines with the literal text `{LOCATION_BLOCK}` (no surrounding tags). For example, if Gmail returns:
+Then edit each `signatures/<email>.html` and replace the location line with the literal text `{LOCATION_BLOCK}` (no surrounding tags). For example, if Gmail returns:
 
 ```html
-<div>Corbin Heist</div>
-<div>47.49°N, 121.80°W, 0.00m<br>Location: North Bend, United States</div>
-<div>--</div>
+<div>---</div>
+<div>Ada Lovelace</div>
+<div>47.49°N, 121.80°W, 0.00m | North Bend, United States</div>
+<div>+1 (555) 555 5555 | ada@example.com</div>
 ```
 
 Edit it to:
 
 ```html
-<div>Corbin Heist</div>
+<div>---</div>
+<div>Ada Lovelace</div>
 <div>{LOCATION_BLOCK}</div>
-<div>--</div>
+<div>+1 (555) 555 5555 | ada@example.com</div>
 ```
 
-The placeholder is substituted with `LAT, LON, ALT<br>Location: PLACE`.
+The placeholder is substituted with `LAT, LON, ALT | PLACE`.
 
 ### On-demand update
 

@@ -30,10 +30,50 @@ class TestFormatCoordinate:
         assert location.format_coordinate(37.776, "°N", "°S") == "37.78°N"
 
 
-class TestFormatLocationLines:
-    def test_two_lines(self):
-        lines = location.format_location_lines(37.78, -122.42, 10.5, "San Francisco, United States")
-        assert lines == ["37.78°N, 122.42°W, 10.50m", "Location: San Francisco, United States"]
+class TestFormatLocationLine:
+    def test_one_line(self):
+        line = location.format_location_line(37.78, -122.42, 10.5, "San Francisco, United States")
+        assert line == "37.78°N, 122.42°W, 10.50m | San Francisco, United States"
+
+    def test_none_altitude(self):
+        line = location.format_location_line(67.30, 14.44, None, "Bodø, Norway")
+        assert line == "67.30°N, 14.44°E, N/A | Bodø, Norway"
+
+
+IDENTITY = {"name": "Corbin Heist", "phone": "+1 (555) 555 5555", "email": "c@example.com"}
+
+
+class TestLoadIdentity:
+    def test_missing_file_returns_none(self, tmp_path):
+        assert insert_location.load_identity(str(tmp_path / "identity.toml")) is None
+
+    def test_parses_toml(self, tmp_path):
+        path = tmp_path / "identity.toml"
+        path.write_text(
+            'name = "Corbin Heist"\nphone = "+1 (555) 555 5555"\nemail = "c@example.com"\n'
+        )
+        assert insert_location.load_identity(str(path)) == IDENTITY
+
+    def test_missing_key_raises(self, tmp_path):
+        path = tmp_path / "identity.toml"
+        path.write_text('name = "Corbin Heist"\n')
+        with pytest.raises(RuntimeError, match="phone, email"):
+            insert_location.load_identity(str(path))
+
+
+class TestFormatSignatureLines:
+    def test_full_block(self):
+        lines = insert_location.format_signature_lines(67.30, 14.44, 0.0, "Bodø, Norway", IDENTITY)
+        assert lines == [
+            "---",
+            "Corbin Heist",
+            "67.30°N, 14.44°E, 0.00m | Bodø, Norway",
+            "+1 (555) 555 5555 | c@example.com",
+        ]
+
+    def test_no_identity_falls_back_to_location_line(self):
+        lines = insert_location.format_signature_lines(67.30, 14.44, 0.0, "Bodø, Norway", None)
+        assert lines == ["67.30°N, 14.44°E, 0.00m | Bodø, Norway"]
 
 
 class TestReverseGeocode:
@@ -144,23 +184,30 @@ class TestGetLocation:
 
 
 class TestMain:
+    @patch("insert_location.load_identity", return_value=IDENTITY)
     @patch("insert_location.reverse_geocode", return_value="San Francisco, United States")
     @patch("insert_location.get_location", return_value=(37.78, -122.42, 10.5))
-    def test_full_output(self, mock_loc, mock_geo, capsys):
+    def test_full_output(self, mock_loc, mock_geo, mock_id, capsys):
         insert_location.main()
         captured = capsys.readouterr()
-        assert "37.78°N, 122.42°W, 10.50m" in captured.out
-        assert "Location: San Francisco, United States" in captured.out
+        assert captured.out == (
+            "---\n"
+            "Corbin Heist\n"
+            "37.78°N, 122.42°W, 10.50m | San Francisco, United States\n"
+            "+1 (555) 555 5555 | c@example.com\n"
+        )
 
+    @patch("insert_location.load_identity", return_value=None)
     @patch("insert_location.reverse_geocode", return_value="Null Island")
     @patch("insert_location.get_location", return_value=(0.0, 0.0, 0.0))
-    def test_zero_coords(self, mock_loc, mock_geo, capsys):
+    def test_zero_coords(self, mock_loc, mock_geo, mock_id, capsys):
         insert_location.main()
         captured = capsys.readouterr()
-        assert "0.00°N, 0.00°E, 0.00m" in captured.out
+        assert "0.00°N, 0.00°E, 0.00m | Null Island" in captured.out
 
+    @patch("insert_location.load_identity", return_value=None)
     @patch("insert_location.get_location", side_effect=RuntimeError("No GPS"))
-    def test_location_error_exits(self, mock_loc):
+    def test_location_error_exits(self, mock_loc, mock_id):
         with pytest.raises(SystemExit) as exc_info:
             insert_location.main()
         assert exc_info.value.code == 1

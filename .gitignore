@@ -12,4 +12,5 @@ location-inserter-*.tar.gz
 # Personal config and credentials — never commit
 client_secret.json
 accounts.toml
+identity.toml
 signatures/*.html

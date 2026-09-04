@@ -55,9 +55,9 @@ def format_coordinate(value, pos_suffix, neg_suffix):
     return f"{abs(value):.2f}{suffix}"
 
 
-def format_location_lines(lat, lon, alt, place):
-    """Return the two-line block used in signatures and at-cursor output."""
+def format_location_line(lat, lon, alt, place):
+    """Return the one-line location string used in signatures and at-cursor output."""
     lat_str = format_coordinate(lat, "°N", "°S")
     lon_str = format_coordinate(lon, "°E", "°W")
     alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
-    return [f"{lat_str}, {lon_str}, {alt_str}", f"Location: {place}"]
+    return f"{lat_str}, {lon_str}, {alt_str} | {place}"

@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass
 
 import gmail_signature
-from location import format_coordinate
+from location import format_location_line
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 PLACEHOLDER = "{LOCATION_BLOCK}"
@@ -43,12 +43,7 @@ def load_accounts(path: str | None = None) -> list[Account]:
 
 def render_location_block(lat: float, lon: float, alt: float | None, place: str) -> str:
     """Build the HTML fragment that replaces {LOCATION_BLOCK} in templates."""
-    lat_str = format_coordinate(lat, "°N", "°S")
-    lon_str = format_coordinate(lon, "°E", "°W")
-    alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
-    line1 = html.escape(f"{lat_str}, {lon_str}, {alt_str}")
-    line2 = html.escape(f"Location: {place}")
-    return f"{line1}<br>{line2}"
+    return html.escape(format_location_line(lat, lon, alt, place))
 
 
 def render_template(template_html: str, lat: float, lon: float, alt: float, place: str) -> str:

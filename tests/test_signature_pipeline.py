@@ -12,7 +12,7 @@ class TestRenderLocationBlock:
         out = signature_pipeline.render_location_block(
             37.78, -122.42, 10.5, "San Francisco, United States"
         )
-        assert out == "37.78°N, 122.42°W, 10.50m<br>Location: San Francisco, United States"
+        assert out == "37.78°N, 122.42°W, 10.50m | San Francisco, United States"
 
     def test_html_escapes_place(self):
         out = signature_pipeline.render_location_block(0.0, 0.0, 0.0, "<script>x</script>")
@@ -30,7 +30,7 @@ class TestRenderTemplate:
         tmpl = "<div>Corbin</div>{LOCATION_BLOCK}<div>--</div>"
         out = signature_pipeline.render_template(tmpl, 47.49, -121.80, 0.0, "North Bend, US")
         assert "{LOCATION_BLOCK}" not in out
-        assert "47.49°N, 121.80°W, 0.00m<br>Location: North Bend, US" in out
+        assert "47.49°N, 121.80°W, 0.00m | North Bend, US" in out
         assert out.startswith("<div>Corbin</div>")
         assert out.endswith("<div>--</div>")
 
@@ -103,8 +103,7 @@ class TestUpdateAll:
         args, _ = set_sig.call_args
         assert args[0] is fake_creds
         assert args[1] == "me@x.com"
-        assert "47.49°N, 121.80°W, 0.00m" in args[2]
-        assert "Location: North Bend, United States" in args[2]
+        assert "47.49°N, 121.80°W, 0.00m | North Bend, United States" in args[2]
 
     def test_per_account_failure_reported(self, tmp_path, monkeypatch):
         accounts = tmp_path / "accounts.toml"
