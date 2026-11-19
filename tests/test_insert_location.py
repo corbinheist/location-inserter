@@ -1,6 +1,7 @@
 """Tests for location.py and insert_location.py — all external dependencies mocked."""
 
 import subprocess
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -142,6 +143,9 @@ class TestReverseGeocode:
         assert result == "Geocoding unavailable"
 
 
+NO_PHONE_LOG = patch("location.read_phone_log", side_effect=FileNotFoundError("no phone log"))
+
+
 class TestGetLocation:
     @patch("location.subprocess.run")
     @patch("location.os.path.exists", return_value=True)
@@ -152,35 +156,100 @@ class TestGetLocation:
         assert lon == pytest.approx(-122.42)
         assert alt == pytest.approx(10.5)
 
+    @NO_PHONE_LOG
     @patch("location.os.path.exists", return_value=False)
-    def test_helper_not_found(self, mock_exists):
+    def test_helper_not_found(self, mock_exists, mock_log):
         with pytest.raises(RuntimeError, match="Location helper not found"):
             location.get_location()
 
+    @NO_PHONE_LOG
     @patch("location.subprocess.run")
     @patch("location.os.path.exists", return_value=True)
-    def test_nonzero_exit(self, mock_exists, mock_run):
+    def test_nonzero_exit(self, mock_exists, mock_run, mock_log):
         mock_run.return_value = MagicMock(
             returncode=1, stdout="", stderr="Location Services denied"
         )
         with pytest.raises(RuntimeError, match="Location Services denied"):
             location.get_location()
 
+    @NO_PHONE_LOG
     @patch(
         "location.subprocess.run",
         side_effect=subprocess.TimeoutExpired(cmd="", timeout=20),
     )
     @patch("location.os.path.exists", return_value=True)
-    def test_timeout(self, mock_exists, mock_run):
-        with pytest.raises(subprocess.TimeoutExpired):
+    def test_timeout(self, mock_exists, mock_run, mock_log):
+        with pytest.raises(RuntimeError, match="timed out.*Phone log fallback failed"):
+            location.get_location()
+
+    @NO_PHONE_LOG
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_bad_output(self, mock_exists, mock_run, mock_log):
+        mock_run.return_value = MagicMock(returncode=0, stdout="garbage", stderr="")
+        with pytest.raises(RuntimeError, match="Unexpected helper output"):
             location.get_location()
 
     @patch("location.subprocess.run")
     @patch("location.os.path.exists", return_value=True)
-    def test_bad_output(self, mock_exists, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="garbage", stderr="")
-        with pytest.raises(RuntimeError, match="Unexpected helper output"):
+    def test_helper_failure_uses_phone_log(self, mock_exists, mock_run, capsys):
+        mock_run.return_value = MagicMock(
+            returncode=1, stdout="", stderr="Error: No location fix within timeout"
+        )
+        timestamp = datetime(2026, 11, 17, 6, 3, 43, tzinfo=timezone(timedelta(hours=1)))
+        with patch("location.read_phone_log", return_value=(60.1, 11.57, 6.59, timestamp)):
+            assert location.get_location() == (60.1, 11.57, 6.59)
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "No location fix within timeout" in captured.err
+        assert "phone log position from 2026-11-17T06:03:43+01:00" in captured.err
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_helper_success_does_not_read_phone_log(self, mock_exists, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout="37.78,-122.42,10.5\n", stderr="")
+        with patch("location.read_phone_log") as mock_log:
             location.get_location()
+        mock_log.assert_not_called()
+
+
+LABELLED = "2026-11-17T06:03:43+01:00LAT: 60.1234LON: 11.5678ALT: 6.585PLACE: SomewhereNorway"
+UNLABELLED = "2026-11-17T06:02:18+01:0060.123411.56785.911SomewhereNorway"
+
+
+class TestReadPhoneLog:
+    def _write(self, tmp_path, text):
+        path = tmp_path / "location.txt"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_labelled_line(self, tmp_path):
+        lat, lon, alt, timestamp = location.read_phone_log(self._write(tmp_path, LABELLED))
+        assert (lat, lon, alt) == (60.1234, 11.5678, 6.585)
+        assert timestamp.isoformat() == "2026-11-17T06:03:43+01:00"
+
+    def test_last_labelled_line_wins(self, tmp_path):
+        newer = "2026-11-18T09:00:00+01:00LAT: -33.87LON: -151.21ALT: 12PLACE: Somewhere"
+        path = self._write(tmp_path, f"{UNLABELLED}\n{LABELLED}\n{newer}\n")
+        lat, lon, alt, timestamp = location.read_phone_log(path)
+        assert (lat, lon, alt) == (-33.87, -151.21, 12.0)
+        assert timestamp.day == 18
+
+    def test_unlabelled_and_blank_lines_are_skipped(self, tmp_path):
+        path = self._write(tmp_path, f"{LABELLED}\n{UNLABELLED}\n\n")
+        assert location.read_phone_log(path)[0] == 60.1234
+
+    def test_empty_altitude_gives_none(self, tmp_path):
+        line = "2026-11-17T06:03:43+01:00LAT: 60.1234LON: 11.5678ALT: PLACE: Somewhere"
+        assert location.read_phone_log(self._write(tmp_path, line))[2] is None
+
+    def test_no_labelled_line_raises(self, tmp_path):
+        with pytest.raises(RuntimeError, match="No labelled position line"):
+            location.read_phone_log(self._write(tmp_path, UNLABELLED + "\n"))
+
+    def test_missing_file_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            location.read_phone_log(str(tmp_path / "absent.txt"))
 
 
 class TestMain:
