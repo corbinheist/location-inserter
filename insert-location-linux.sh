@@ -12,8 +12,9 @@ start_ms=$(($(date +%s%N) / 1000000))
 
 # Typing while the hotkey's modifiers are still held turns every character
 # into a Super/Shift shortcut (windows open, move to workspaces). Wait until
-# no modifier is down, and never type sooner than MIN_MS after the press.
-MIN_MS=600
+# no modifier is down (hl.is_key_down sees the physical keyboard); MIN_MS can
+# add a floor if a setup ever needs one.
+MIN_MS=0
 GIVE_UP_MS=3000
 MODS='"Super_L","Super_R","Shift_L","Shift_R","Control_L","Control_R","Alt_L","Alt_R"'
 mods_held() {
@@ -28,7 +29,7 @@ wait_for_release() {
     elif [ "$(elapsed_ms)" -ge "$MIN_MS" ]; then
       return 0
     fi
-    sleep 0.025
+    sleep 0.01
   done
   return 1
 }
