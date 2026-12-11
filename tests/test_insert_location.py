@@ -1,5 +1,6 @@
 """Tests for insert_location.py — all external dependencies mocked."""
 
+import io
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -101,7 +102,7 @@ class TestGetLocation:
     @patch("insert_location.os.path.exists", return_value=True)
     def test_successful_parse(self, mock_exists, mock_run):
         mock_run.return_value = MagicMock(returncode=0, stdout="37.78,-122.42,10.5\n", stderr="")
-        lat, lon, alt = insert_location.get_location()
+        lat, lon, alt = insert_location.get_location_macos()
         assert lat == pytest.approx(37.78)
         assert lon == pytest.approx(-122.42)
         assert alt == pytest.approx(10.5)
@@ -109,7 +110,7 @@ class TestGetLocation:
     @patch("insert_location.os.path.exists", return_value=False)
     def test_helper_not_found(self, mock_exists):
         with pytest.raises(RuntimeError, match="Location helper not found"):
-            insert_location.get_location()
+            insert_location.get_location_macos()
 
     @patch("insert_location.subprocess.run")
     @patch("insert_location.os.path.exists", return_value=True)
@@ -118,7 +119,7 @@ class TestGetLocation:
             returncode=1, stdout="", stderr="Location Services denied"
         )
         with pytest.raises(RuntimeError, match="Location Services denied"):
-            insert_location.get_location()
+            insert_location.get_location_macos()
 
     @patch(
         "insert_location.subprocess.run",
@@ -127,14 +128,14 @@ class TestGetLocation:
     @patch("insert_location.os.path.exists", return_value=True)
     def test_timeout(self, mock_exists, mock_run):
         with pytest.raises(subprocess.TimeoutExpired):
-            insert_location.get_location()
+            insert_location.get_location_macos()
 
     @patch("insert_location.subprocess.run")
     @patch("insert_location.os.path.exists", return_value=True)
     def test_bad_output(self, mock_exists, mock_run):
         mock_run.return_value = MagicMock(returncode=0, stdout="garbage", stderr="")
         with pytest.raises(RuntimeError, match="Unexpected helper output"):
-            insert_location.get_location()
+            insert_location.get_location_macos()
 
 
 class TestMain:
@@ -158,3 +159,83 @@ class TestMain:
         with pytest.raises(SystemExit) as exc_info:
             insert_location.main()
         assert exc_info.value.code == 1
+
+
+class TestParseLla:
+    def test_three_parts(self):
+        assert insert_location.parse_lla("47.49,-121.80,150.5\n") == (47.49, -121.80, 150.5)
+
+    def test_two_parts_has_no_altitude(self):
+        assert insert_location.parse_lla("47.49, -121.80") == (47.49, -121.80, None)
+
+    def test_bad_input(self):
+        with pytest.raises(RuntimeError, match="Expected lat,lon"):
+            insert_location.parse_lla("nowhere")
+
+
+class TestLinuxSources:
+    def test_override_env(self, monkeypatch):
+        monkeypatch.setenv("LOCATION_INSERTER_LLA", "1.5,2.5,3")
+        assert insert_location.location_from_override() == (1.5, 2.5, 3.0)
+
+    def test_override_file(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("LOCATION_INSERTER_LLA", raising=False)
+        f = tmp_path / "override"
+        f.write_text("10,20\n")
+        monkeypatch.setattr(insert_location, "OVERRIDE_FILE", str(f))
+        assert insert_location.location_from_override() == (10.0, 20.0, None)
+
+    def test_override_unset(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("LOCATION_INSERTER_LLA", raising=False)
+        monkeypatch.setattr(insert_location, "OVERRIDE_FILE", str(tmp_path / "missing"))
+        assert insert_location.location_from_override() is None
+
+    @patch("insert_location.subprocess.run")
+    def test_starlink_fix(self, mock_run):
+        body = '{"getLocation": {"lla": {"lat": 47.5, "lon": -121.8, "alt": 140.2}}}'
+        mock_run.return_value = MagicMock(returncode=0, stdout=body)
+        assert insert_location.location_from_starlink() == (47.5, -121.8, 140.2)
+
+    @patch("insert_location.subprocess.run")
+    def test_starlink_refused(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=1, stdout="")
+        assert insert_location.location_from_starlink() is None
+
+    @patch("insert_location.subprocess.run", side_effect=FileNotFoundError)
+    def test_starlink_no_grpcurl(self, mock_run):
+        assert insert_location.location_from_starlink() is None
+
+    @patch("insert_location.urllib.request.urlopen")
+    def test_ip_fix(self, mock_open):
+        resp = MagicMock()
+        resp.__enter__.return_value = io.StringIO('{"loc": "47.4957,-121.7868"}')
+        mock_open.return_value = resp
+        assert insert_location.location_from_ip() == (47.4957, -121.7868, None)
+
+    @patch("insert_location.location_from_ip", return_value=(3.0, 4.0, None))
+    @patch("insert_location.location_from_starlink", return_value=None)
+    @patch("insert_location.location_from_override", return_value=None)
+    def test_falls_back_to_ip(self, *_):
+        assert insert_location.get_location_linux() == (3.0, 4.0, None)
+
+    @patch("insert_location.location_from_ip")
+    @patch("insert_location.location_from_starlink", return_value=(1.0, 2.0, 3.0))
+    @patch("insert_location.location_from_override", return_value=None)
+    def test_starlink_beats_ip(self, _o, _s, mock_ip):
+        assert insert_location.get_location_linux() == (1.0, 2.0, 3.0)
+        mock_ip.assert_not_called()
+
+    @patch("insert_location.location_from_ip", side_effect=OSError("offline"))
+    @patch("insert_location.location_from_starlink", return_value=None)
+    @patch("insert_location.location_from_override", return_value=None)
+    def test_no_source(self, *_):
+        with pytest.raises(RuntimeError, match="No location source"):
+            insert_location.get_location_linux()
+
+
+class TestMainNoAltitude:
+    @patch("insert_location.reverse_geocode", return_value="North Bend, United States")
+    @patch("insert_location.get_location", return_value=(47.49, -121.80, None))
+    def test_altitude_na(self, mock_loc, mock_geo, capsys):
+        insert_location.main()
+        assert "47.49°N, 121.80°W, N/A" in capsys.readouterr().out

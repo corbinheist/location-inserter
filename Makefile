@@ -3,7 +3,7 @@ VERSION ?= dev
 BUILD_DIR = LocationInserter.app/Contents/MacOS
 SWIFT_FLAGS = -framework CoreLocation
 
-.PHONY: build install clean test lint lint-fix release
+.PHONY: build install install-linux clean test lint lint-fix release
 
 build:
 	mkdir -p $(BUILD_DIR)
@@ -21,6 +21,10 @@ build:
 install: build
 	uv venv
 	uv pip install -r requirements.txt
+
+# Linux needs no build step: the Python script runs through uv on demand.
+install-linux:
+	uv run --quiet --no-project --with-requirements requirements.txt python3 -c "import geopy"
 
 test:
 	uv run --with pytest --with geopy --with geographiclib pytest tests/ -v
@@ -40,6 +44,7 @@ release: clean build
 		LocationInserter.app \
 		insert_location.py \
 		insert-location.sh \
+		insert-location-linux.sh \
 		requirements.txt \
 		README.md \
 		LICENSE

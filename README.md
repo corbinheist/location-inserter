@@ -1,6 +1,6 @@
 # location-inserter
 
-A macOS utility that inserts your current GPS coordinates and reverse-geocoded place name at the cursor. Designed for use in email drafts (Mimestream, Mail, etc.) via Raycast or an Automator Quick Action.
+A macOS and Linux (Wayland) utility that inserts your current GPS coordinates and reverse-geocoded place name at the cursor. Designed for use in email drafts (Mimestream, Mail, etc.) via Raycast or an Automator Quick Action.
 
 **Example output:**
 
@@ -64,7 +64,36 @@ First use will prompt for Accessibility permission (System Events keystroke simu
 6. Save as "Insert Location"
 7. Assign a keyboard shortcut in **System Settings → Keyboard → Keyboard Shortcuts → Services**
 
-## Permissions
+## Linux (Omarchy / Hyprland)
+
+Linux has no CoreLocation, so `insert_location.py` takes the best fix available, in order:
+
+1. **Override** — `LOCATION_INSERTER_LLA="lat,lon[,alt]"`, or that line in `~/.config/location-inserter/override`
+2. **Starlink dish GNSS** — via `grpcurl` to `192.168.100.1:9200` (set `LOCATION_INSERTER_DISH` to change it). Needs *Allow access on local network* enabled in the Starlink app.
+3. **IP geolocation** — `ipinfo.io`, city-level, no altitude (shown as `N/A`). A VPN moves it to the exit node.
+
+Requires `uv`, `wtype`, `wl-clipboard` and `libnotify` (all present on Omarchy); `grpcurl` for the dish.
+
+```sh
+ln -s "$PWD/insert-location-linux.sh" ~/.local/bin/insert-location
+insert-location --copy   # test: copies it and shows a notification
+```
+
+`insert-location` types the text at the cursor with `wtype` and leaves it on the clipboard. Bind it in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + SHIFT + L", "Insert location", "insert-location")
+```
+
+For a Raycast-style searchable entry, add to `~/.config/omarchy/extensions/omarchy-menu.jsonc`:
+
+```jsonc
+"location": {"icon":"󰍎","label":"Location","aliases":["sig","signature"]},
+"location.type": {"icon":"󰌌","label":"Type location","action":"insert-location"},
+"location.copy": {"icon":"󰆏","label":"Copy location","action":"insert-location --copy"},
+```
+
+## Permissions (macOS)
 
 Three one-time grants are required:
 
