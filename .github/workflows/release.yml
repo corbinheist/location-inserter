@@ -24,7 +24,9 @@ jobs:
         run: make test
 
       - name: Build release archive
-        run: make release VERSION=${{ github.ref_name }}
+        run: |
+          make release VERSION=${{ github.ref_name }}
+          make release-check VERSION=${{ github.ref_name }}
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

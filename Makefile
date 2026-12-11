@@ -3,7 +3,7 @@ VERSION ?= dev
 BUILD_DIR = LocationInserter.app/Contents/MacOS
 SWIFT_FLAGS = -framework CoreLocation
 
-.PHONY: build install clean test lint lint-fix release
+.PHONY: build install clean test lint lint-fix release release-check
 
 build:
 	mkdir -p $(BUILD_DIR)
@@ -39,11 +39,21 @@ release: clean build
 	tar czf location-inserter-$(VERSION).tar.gz \
 		LocationInserter.app \
 		insert_location.py \
+		location.py \
 		insert-location.sh \
 		requirements.txt \
 		README.md \
 		LICENSE
 
+# Unpack the archive in a separate directory and import the entry point there,
+# so that a module missing from the archive fails the check.
+release-check:
+	rm -rf build/release-check
+	mkdir -p build/release-check
+	tar xzf location-inserter-$(VERSION).tar.gz -C build/release-check
+	cd build/release-check && python3 -I -c "import sys; sys.path.insert(0, '.'); import insert_location"
+	@echo "release archive imports cleanly"
+
 clean:
-	rm -rf $(BUILD_DIR) LocationInserter.app/Contents/_CodeSignature
+	rm -rf $(BUILD_DIR) LocationInserter.app/Contents/_CodeSignature build/release-check
 	rm -f location-inserter-*.tar.gz

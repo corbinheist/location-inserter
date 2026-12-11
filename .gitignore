@@ -8,6 +8,7 @@ LocationInserter.app/Contents/_CodeSignature/
 .pytest_cache/
 .ruff_cache/
 location-inserter-*.tar.gz
+build/
 
 # Personal config — never commit
 identity.toml
