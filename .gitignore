@@ -9,8 +9,5 @@ LocationInserter.app/Contents/_CodeSignature/
 .ruff_cache/
 location-inserter-*.tar.gz
 
-# Personal config and credentials — never commit
-client_secret.json
-accounts.toml
+# Personal config — never commit
 identity.toml
-signatures/*.html
