@@ -198,9 +198,10 @@ class TestGetLocation:
         mock_run.return_value = MagicMock(returncode=0, stdout=helper_line(alt=""), stderr="")
         assert location.get_location().alt is None
 
+    @NO_PHONE_LOG
     @patch("location.subprocess.run")
     @patch("location.os.path.exists", return_value=True)
-    def test_stale_fix_gives_status_line(self, mock_exists, mock_run, capsys):
+    def test_stale_fix_gives_status_line(self, mock_exists, mock_run, mock_log, capsys):
         mock_run.return_value = MagicMock(
             returncode=0, stdout=helper_line(age_s=3 * 3600), stderr=""
         )
@@ -209,6 +210,41 @@ class TestGetLocation:
         err = capsys.readouterr().err
         assert "the macOS position is from" in err
         assert "3 h 0 min old" in err
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_newer_phone_position_replaces_stale_fix(self, mock_exists, mock_run, capsys):
+        mock_run.return_value = MagicMock(
+            returncode=0, stdout=helper_line(age_s=3 * 3600), stderr=""
+        )
+        newer = datetime.now(UTC) - timedelta(hours=1)
+        with patch("location.read_phone_log", return_value=(60.1, 11.57, 6.59, newer)):
+            position = location.get_location()
+        assert position.source == "phone"
+        assert position.fix_time == newer
+        assert "using the newer phone log position" in capsys.readouterr().err
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_older_phone_position_keeps_stale_fix(self, mock_exists, mock_run, capsys):
+        mock_run.return_value = MagicMock(
+            returncode=0, stdout=helper_line(age_s=3 * 3600), stderr=""
+        )
+        older = datetime.now(UTC) - timedelta(days=1)
+        with patch("location.read_phone_log", return_value=(60.1, 11.57, 6.59, older)):
+            position = location.get_location()
+        assert position.source == "mac"
+        err = capsys.readouterr().err
+        assert "the macOS position is from" in err
+        assert "phone log" not in err
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_fresh_fix_does_not_read_phone_log(self, mock_exists, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout=helper_line(age_s=60), stderr="")
+        with patch("location.read_phone_log") as mock_log:
+            assert location.get_location().source == "mac"
+        mock_log.assert_not_called()
 
     @NO_PHONE_LOG
     @patch("location.subprocess.run")
@@ -317,6 +353,14 @@ class TestReadPhoneLog:
         line = "2026-11-17T06:03:43+01:00LAT: 60.1234LON: 11.5678ALT: PLACE: Somewhere"
         assert location.read_phone_log(self._write(tmp_path, line))[2] is None
 
+    def test_timestamp_without_offset_is_local_and_aware(self, tmp_path):
+        line = "2026-11-17T06:03:43LAT: 60.1234LON: 11.5678ALT: 6.585PLACE: Somewhere"
+        timestamp = location.read_phone_log(self._write(tmp_path, line))[3]
+        assert timestamp.tzinfo is not None
+        assert timestamp.replace(tzinfo=None) == datetime(2026, 11, 17, 6, 3, 43)
+        position = location.Position(60.1234, 11.5678, 6.585, "phone", timestamp, None)
+        assert position.age() > timedelta(0)
+
     def test_no_labelled_line_raises(self, tmp_path):
         with pytest.raises(RuntimeError, match="No labelled position line"):
             location.read_phone_log(self._write(tmp_path, UNLABELLED + "\n"))
@@ -365,7 +409,7 @@ class TestMain:
         insert_location.main()
         captured = capsys.readouterr()
         assert captured.out == "48.86°N, 2.29°E, N/A\n"
-        assert "geocoding failed" in captured.err
+        assert "no place name from geocoding" in captured.err
 
     @patch("insert_location.load_identity", return_value=None)
     @patch("insert_location.get_location", side_effect=RuntimeError("No GPS"))

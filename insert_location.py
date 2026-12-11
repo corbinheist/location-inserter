@@ -47,7 +47,7 @@ def main():
 
     place = reverse_geocode(position.lat, position.lon)
     if place is None:
-        print("status: no place name, because geocoding failed", file=sys.stderr)
+        print("status: no place name from geocoding", file=sys.stderr)
     for line in format_signature_lines(position.lat, position.lon, position.alt, place, identity):
         print(line)
 

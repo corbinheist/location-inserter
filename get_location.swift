@@ -21,6 +21,10 @@ func isValid(_ loc: CLLocation) -> Bool {
     loc.horizontalAccuracy >= 0
 }
 
+/// A fix younger than this ends the wait. CoreLocation often delivers its cached
+/// fix first, so an older fix is kept, and the helper waits for a fresh one.
+let freshAge: TimeInterval = 60
+
 class LocationDelegate: NSObject, CLLocationManagerDelegate {
     var location: CLLocation?
     var error: Error?
@@ -52,11 +56,18 @@ class LocationDelegate: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        // CoreLocation orders the fixes from oldest to newest. Use the newest valid fix.
-        if let loc = locations.last(where: isValid) {
+        // CoreLocation orders the fixes from oldest to newest. Keep the newest valid
+        // fix, and stop only when it is fresh.
+        guard let loc = locations.last(where: isValid) else { return }
+        if location.map({ loc.timestamp > $0.timestamp }) ?? true {
             location = loc
+        }
+        let age = -loc.timestamp.timeIntervalSinceNow
+        if age <= freshAge {
             done = true
             manager.stopUpdatingLocation()
+        } else {
+            fputs("status: fix is \(Int(age))s old, waiting for a fresh fix\n", stderr)
         }
     }
 
@@ -79,8 +90,14 @@ let manager = CLLocationManager()
 manager.delegate = delegate
 manager.requestWhenInUseAuthorization()
 
-let deadline = Date().addingTimeInterval(25)
+let start = Date()
+let deadline = start.addingTimeInterval(25)
+/// With an old fix in hand, wait at most this long for a fresh one.
+let staleWait: TimeInterval = 10
 while !delegate.done, Date() < deadline {
+    if delegate.location != nil, Date().timeIntervalSince(start) > staleWait {
+        break
+    }
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 }
 

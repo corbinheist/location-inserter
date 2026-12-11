@@ -93,6 +93,9 @@ def read_phone_log(path=PHONE_LOG_PATH):
             timestamp = datetime.fromisoformat(match["timestamp"])
         except ValueError:
             continue
+        if timestamp.tzinfo is None:
+            # A timestamp with no offset is local time. Make it timezone-aware.
+            timestamp = timestamp.astimezone()
         alt = float(match["alt"]) if match["alt"] else None
         return float(match["lat"]), float(match["lon"]), alt, timestamp
 
@@ -104,8 +107,11 @@ def get_location():
 
     The Swift helper is the first source. When the helper gives no position, the
     last position in the phone log is the second source, and a status line on
-    stderr gives the reason and the age of that position. A macOS fix older than
-    STALE_AFTER also gets a status line.
+    stderr gives the reason and the age of that position.
+
+    When the macOS fix is older than STALE_AFTER, the phone log is also read, and
+    the newer of the two positions is used. A status line gives the source and
+    the age.
     """
     try:
         position = _get_helper_location()
@@ -126,12 +132,25 @@ def get_location():
         )
         return Position(lat, lon, alt, "phone", timestamp, None)
 
-    if position.age() > STALE_AFTER:
+    if position.age() <= STALE_AFTER:
+        return position
+
+    mac_note = (
+        f"the macOS position is from {position.fix_time.isoformat()} "
+        f"({_format_age(position.fix_time)} old)"
+    )
+    try:
+        lat, lon, alt, timestamp = read_phone_log()
+    except (OSError, RuntimeError):
+        timestamp = None
+    if timestamp is not None and timestamp > position.fix_time:
         print(
-            f"status: the macOS position is from {position.fix_time.isoformat()} "
-            f"({_format_age(position.fix_time)} old)",
+            f"status: {mac_note}; using the newer phone log position from "
+            f"{timestamp.isoformat()} ({_format_age(timestamp)} old)",
             file=sys.stderr,
         )
+        return Position(lat, lon, alt, "phone", timestamp, None)
+    print(f"status: {mac_note}", file=sys.stderr)
     return position
 
 
