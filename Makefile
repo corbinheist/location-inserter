@@ -42,6 +42,7 @@ release: clean build
 		location.py \
 		insert-location.sh \
 		requirements.txt \
+		identity.toml.example \
 		README.md \
 		LICENSE
 

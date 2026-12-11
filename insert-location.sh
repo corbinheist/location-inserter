@@ -16,7 +16,8 @@
 # Keep stderr apart from stdout: stdout is the text to paste, and stderr holds
 # status lines, for example the notice that the position is from the phone log.
 status_file=$(mktemp)
-output=$(/Users/corbin/git/location-inserter/.venv/bin/python3 /Users/corbin/git/location-inserter/insert_location.py 2>"$status_file")
+repo_dir="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
+output=$("$repo_dir/.venv/bin/python3" "$repo_dir/insert_location.py" 2>"$status_file")
 exit_code=$?
 status=$(cat "$status_file")
 rm -f "$status_file"
