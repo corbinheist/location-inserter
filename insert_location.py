@@ -3,9 +3,11 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 USER_AGENT = "location-inserter/1.1"
 
@@ -16,6 +18,9 @@ STARLINK_DISH = os.environ.get("LOCATION_INSERTER_DISH", "192.168.100.1:9200")
 STARLINK_PROTOSET = os.path.expanduser("~/.cache/starlink-viewer/dish.protoset")
 OVERRIDE_FILE = os.path.expanduser("~/.config/location-inserter/override")
 IP_GEO_URL = "https://ipinfo.io/json"
+# A dish on the local network accepts a TCP connection in a few milliseconds;
+# off Starlink the connect just hangs, so give up quickly.
+STARLINK_PROBE_TIMEOUT = 0.25
 ELEVATION_URL = "https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}"
 
 
@@ -37,9 +42,21 @@ def location_from_override():
     return parse_lla(value) if value and value.strip() else None
 
 
+def starlink_reachable():
+    """A quick TCP connect to the dish, so grpcurl only runs when it can answer."""
+    host, _, port = STARLINK_DISH.rpartition(":")
+    try:
+        with socket.create_connection((host, int(port)), timeout=STARLINK_PROBE_TIMEOUT):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def location_from_starlink():
     """The dish's GNSS fix via grpcurl. Needs "Allow access on local network"
     enabled in the Starlink app. None when the dish is unreachable or refuses."""
+    if not starlink_reachable():
+        return None
     cmd = ["grpcurl", "-plaintext", "-connect-timeout", "1", "-max-time", "3"]
     if os.path.exists(STARLINK_PROTOSET):
         cmd += ["-protoset", STARLINK_PROTOSET]
@@ -83,15 +100,22 @@ def ground_elevation(lat, lon):
 
 
 def get_location_linux():
-    """Best available fix on Linux. Returns (lat, lon, alt-or-None)."""
-    for source in (location_from_override, location_from_starlink):
-        fix = source()
+    """Best available fix on Linux. Returns (lat, lon, alt-or-None).
+
+    The Starlink probe and the IP lookup run at once; the dish still wins
+    when it answers, so the IP lookup only costs time it would have waited."""
+    fix = location_from_override()
+    if fix:
+        return fix
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ip_fix = pool.submit(location_from_ip)
+        fix = pool.submit(location_from_starlink).result()
         if fix:
             return fix
-    try:
-        return location_from_ip()
-    except OSError as e:
-        raise RuntimeError(f"No location source available: {e}") from e
+        try:
+            return ip_fix.result()
+        except OSError as e:
+            raise RuntimeError(f"No location source available: {e}") from e
 
 
 def get_location():
@@ -159,14 +183,16 @@ def main():
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    if alt is None:
-        alt = ground_elevation(lat, lon)
+    # Both lookups need only the fix, so run them at once.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        place_future = pool.submit(reverse_geocode, lat, lon)
+        if alt is None:
+            alt = ground_elevation(lat, lon)
+        place = place_future.result()
 
     lat_str = format_coordinate(lat, "°N", "°S")
     lon_str = format_coordinate(lon, "°E", "°W")
     alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
-
-    place = reverse_geocode(lat, lon)
 
     print(f"{lat_str}, {lon_str}, {alt_str}")
     print(place)

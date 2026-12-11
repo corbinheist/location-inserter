@@ -190,20 +190,40 @@ class TestLinuxSources:
         monkeypatch.setattr(insert_location, "OVERRIDE_FILE", str(tmp_path / "missing"))
         assert insert_location.location_from_override() is None
 
+    @patch("insert_location.starlink_reachable", return_value=True)
     @patch("insert_location.subprocess.run")
-    def test_starlink_fix(self, mock_run):
+    def test_starlink_fix(self, mock_run, _reachable):
         body = '{"getLocation": {"lla": {"lat": 47.5, "lon": -121.8, "alt": 140.2}}}'
         mock_run.return_value = MagicMock(returncode=0, stdout=body)
         assert insert_location.location_from_starlink() == (47.5, -121.8, 140.2)
 
+    @patch("insert_location.starlink_reachable", return_value=True)
     @patch("insert_location.subprocess.run")
-    def test_starlink_refused(self, mock_run):
+    def test_starlink_refused(self, mock_run, _reachable):
         mock_run.return_value = MagicMock(returncode=1, stdout="")
         assert insert_location.location_from_starlink() is None
 
+    @patch("insert_location.starlink_reachable", return_value=True)
     @patch("insert_location.subprocess.run", side_effect=FileNotFoundError)
-    def test_starlink_no_grpcurl(self, mock_run):
+    def test_starlink_no_grpcurl(self, mock_run, _reachable):
         assert insert_location.location_from_starlink() is None
+
+    @patch("insert_location.starlink_reachable", return_value=False)
+    @patch("insert_location.subprocess.run")
+    def test_starlink_unreachable_skips_grpcurl(self, mock_run, _reachable):
+        assert insert_location.location_from_starlink() is None
+        mock_run.assert_not_called()
+
+    @patch("insert_location.socket.create_connection", side_effect=TimeoutError)
+    def test_probe_timeout(self, _conn):
+        assert insert_location.starlink_reachable() is False
+
+    @patch("insert_location.socket.create_connection")
+    def test_probe_connects(self, mock_conn):
+        assert insert_location.starlink_reachable() is True
+        mock_conn.assert_called_once_with(
+            ("192.168.100.1", 9200), timeout=insert_location.STARLINK_PROBE_TIMEOUT
+        )
 
     @patch("insert_location.urllib.request.urlopen")
     def test_ip_fix(self, mock_open):
@@ -218,11 +238,19 @@ class TestLinuxSources:
     def test_falls_back_to_ip(self, *_):
         assert insert_location.get_location_linux() == (3.0, 4.0, None)
 
-    @patch("insert_location.location_from_ip")
+    @patch("insert_location.location_from_ip", return_value=(9.0, 9.0, None))
     @patch("insert_location.location_from_starlink", return_value=(1.0, 2.0, 3.0))
     @patch("insert_location.location_from_override", return_value=None)
-    def test_starlink_beats_ip(self, _o, _s, mock_ip):
+    def test_starlink_beats_ip(self, *_):
+        # Both run at once; the dish's fix wins when it has one.
         assert insert_location.get_location_linux() == (1.0, 2.0, 3.0)
+
+    @patch("insert_location.location_from_ip")
+    @patch("insert_location.location_from_starlink")
+    @patch("insert_location.location_from_override", return_value=(5.0, 6.0, 7.0))
+    def test_override_skips_network(self, _o, mock_starlink, mock_ip):
+        assert insert_location.get_location_linux() == (5.0, 6.0, 7.0)
+        mock_starlink.assert_not_called()
         mock_ip.assert_not_called()
 
     @patch("insert_location.location_from_ip", side_effect=OSError("offline"))
