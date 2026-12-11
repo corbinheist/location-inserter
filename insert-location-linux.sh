@@ -8,6 +8,30 @@
 # Needs: uv, wtype, wl-copy (wl-clipboard), notify-send. grpcurl for Starlink.
 
 dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+start_ms=$(($(date +%s%N) / 1000000))
+
+# Typing while the hotkey's modifiers are still held turns every character
+# into a Super/Shift shortcut (windows open, move to workspaces). Wait until
+# no modifier is down, and never type sooner than MIN_MS after the press.
+MIN_MS=600
+GIVE_UP_MS=3000
+MODS='"Super_L","Super_R","Shift_L","Shift_R","Control_L","Control_R","Alt_L","Alt_R"'
+mods_held() {
+  [ "$(hyprctl repl "for _, k in ipairs({$MODS}) do if hl.is_key_down(k) then return 'held' end end return 'free'" 2>/dev/null)" != free ]
+}
+elapsed_ms() { echo $(($(date +%s%N) / 1000000 - start_ms)); }
+held_seen=no
+wait_for_release() {
+  while [ "$(elapsed_ms)" -lt "$GIVE_UP_MS" ]; do
+    if mods_held; then
+      held_seen=yes
+    elif [ "$(elapsed_ms)" -ge "$MIN_MS" ]; then
+      return 0
+    fi
+    sleep 0.025
+  done
+  return 1
+}
 
 output=$(uv run --quiet --no-project --with-requirements "$dir/requirements.txt" \
   python3 "$dir/insert_location.py" --cached 2>&1)
@@ -22,8 +46,16 @@ printf '%s' "$output" | wl-copy
 
 if [ "$1" = "--copy" ]; then
   notify-send "Location copied" "$output"
-else
-  # Let the hotkey's modifiers come up before typing into the focused window.
-  sleep 0.15
+elif wait_for_release; then
   wtype "$output"
+  result=typed
+else
+  notify-send "Location copied, not typed" "A modifier key was still held. Paste it with Ctrl+V."
+  result=copied
+fi
+
+if [ "$1" != "--copy" ]; then
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/location-inserter"
+  mkdir -p "$state"
+  echo "$(date -Is) $result after $(elapsed_ms)ms, modifier seen held: $held_seen" >> "$state/hotkey.log"
 fi
