@@ -73,19 +73,21 @@ def _get_helper_location():
     return _parse_helper_output(result.stdout)
 
 
-def read_phone_log(path=PHONE_LOG_PATH):
-    """Read the last position in the phone log. Returns (lat, lon, alt, timestamp).
+def read_phone_log_lines(path=PHONE_LOG_PATH):
+    """Read every labelled position in the phone log, oldest first.
 
-    The phone appends one line for each position, with no separator between the fields:
+    Returns a list of (lat, lon, alt, timestamp). The phone appends one line for
+    each position, with no separator between the fields:
     <ISO 8601 timestamp>LAT: <degrees>LON: <degrees>ALT: <metres>PLACE: <text>
     Lines without the LAT, LON, and ALT labels are skipped, because the field
     boundaries in such a line are ambiguous. The PLACE text is not used: the caller
-    reverse-geocodes the coordinates.
+    reverse-geocodes the coordinates. A timestamp with no offset is local time.
     """
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
 
-    for line in reversed(lines):
+    rows = []
+    for line in lines:
         match = _PHONE_LOG_LINE.match(line.strip())
         if not match:
             continue
@@ -97,9 +99,16 @@ def read_phone_log(path=PHONE_LOG_PATH):
             # A timestamp with no offset is local time. Make it timezone-aware.
             timestamp = timestamp.astimezone()
         alt = float(match["alt"]) if match["alt"] else None
-        return float(match["lat"]), float(match["lon"]), alt, timestamp
+        rows.append((float(match["lat"]), float(match["lon"]), alt, timestamp))
+    return rows
 
-    raise RuntimeError(f"No labelled position line in {path}")
+
+def read_phone_log(path=PHONE_LOG_PATH):
+    """Read the last position in the phone log. Returns (lat, lon, alt, timestamp)."""
+    rows = read_phone_log_lines(path)
+    if not rows:
+        raise RuntimeError(f"No labelled position line in {path}")
+    return rows[-1]
 
 
 def get_location():
