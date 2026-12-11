@@ -7,14 +7,14 @@ A macOS utility that pastes your current GPS coordinates and reverse-geocoded pl
 ```
 ---
 Ada Lovelace
-47.49°N, 121.80°W, 0.00m | North Bend, United States
+47.62°N, 122.35°W, 56.00m | Seattle, United States
 +1 (555) 555 5555 | ada@example.com
 ```
 
 Without `identity.toml`, only the location line is pasted:
 
 ```
-47.49°N, 121.80°W, 0.00m | North Bend, United States
+47.62°N, 122.35°W, 56.00m | Seattle, United States
 ```
 
 ## How it works
@@ -56,6 +56,12 @@ The included `insert-location.sh` is a [Raycast Script Command](https://github.c
 4. Optionally assign a hotkey in the command's settings
 
 First use will prompt for Accessibility permission (System Events keystroke simulation for pasting).
+
+### Insert Coordinates
+
+`insert-coordinates.sh` is a second Script Command in the same directory. It pastes the current position as `[48.85837, 2.29448]`: 5 decimals, the `coordinates:` format of the Obsidian atlas notes. Put the cursor after `coordinates: ` in a place note and run the command.
+
+When the position comes from the phone log, or the macOS fix is older than 10 minutes, the Raycast notification shows the source and the age.
 
 ## Automator Quick Action (alternative)
 

@@ -39,8 +39,10 @@ release: clean build
 	tar czf location-inserter-$(VERSION).tar.gz \
 		LocationInserter.app \
 		insert_location.py \
+		insert_coordinates.py \
 		location.py \
 		insert-location.sh \
+		insert-coordinates.sh \
 		requirements.txt \
 		identity.toml.example \
 		README.md \
@@ -52,7 +54,7 @@ release-check:
 	rm -rf build/release-check
 	mkdir -p build/release-check
 	tar xzf location-inserter-$(VERSION).tar.gz -C build/release-check
-	cd build/release-check && python3 -I -c "import sys; sys.path.insert(0, '.'); import insert_location"
+	cd build/release-check && python3 -I -c "import sys; sys.path.insert(0, '.'); import insert_location, insert_coordinates"
 	@echo "release archive imports cleanly"
 
 clean:
