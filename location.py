@@ -4,7 +4,8 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 # The phone appends its position to this file, and Dropbox copies the file to the Mac.
 PHONE_LOG_PATH = os.path.expanduser("~/Dropbox/location.txt")
@@ -16,8 +17,48 @@ _PHONE_LOG_LINE = re.compile(
 )
 
 
+# A macOS fix older than this gets a status line on stderr.
+STALE_AFTER = timedelta(minutes=10)
+
+
+@dataclass(frozen=True)
+class Position:
+    """One position and where it came from.
+
+    source is "mac" (the Swift helper) or "phone" (the phone log).
+    fix_time is timezone-aware. alt and accuracy_m are None when unknown.
+    """
+
+    lat: float
+    lon: float
+    alt: float | None
+    source: str
+    fix_time: datetime
+    accuracy_m: float | None
+
+    def age(self, now: datetime | None = None) -> timedelta:
+        """Return the time since the fix. A fix time in the future gives zero."""
+        now = now or datetime.now(UTC)
+        return max(timedelta(0), now - self.fix_time)
+
+
+def _parse_helper_output(text):
+    """Parse `lat,lon,alt,fix_epoch,h_accuracy` from the helper. alt can be empty."""
+    parts = text.strip().split(",")
+    if len(parts) != 5:
+        raise RuntimeError(f"Unexpected helper output: {text.strip()}")
+    try:
+        lat, lon = float(parts[0]), float(parts[1])
+        alt = float(parts[2]) if parts[2] else None
+        fix_time = datetime.fromtimestamp(float(parts[3]), UTC)
+        accuracy_m = float(parts[4])
+    except ValueError as e:
+        raise RuntimeError(f"Unexpected helper output: {text.strip()}") from e
+    return Position(lat, lon, alt, "mac", fix_time, accuracy_m)
+
+
 def _get_helper_location():
-    """Get location from the Swift helper binary. Returns (lat, lon, alt)."""
+    """Get the position from the Swift helper binary. Returns a Position."""
     script_dir = os.path.dirname(os.path.abspath(__file__))
     helper = os.path.join(script_dir, "LocationInserter.app", "Contents", "MacOS", "get_location")
 
@@ -29,11 +70,7 @@ def _get_helper_location():
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "Location helper failed")
 
-    parts = result.stdout.strip().split(",")
-    if len(parts) != 3:
-        raise RuntimeError(f"Unexpected helper output: {result.stdout.strip()}")
-
-    return float(parts[0]), float(parts[1]), float(parts[2])
+    return _parse_helper_output(result.stdout)
 
 
 def read_phone_log(path=PHONE_LOG_PATH):
@@ -56,6 +93,9 @@ def read_phone_log(path=PHONE_LOG_PATH):
             timestamp = datetime.fromisoformat(match["timestamp"])
         except ValueError:
             continue
+        if timestamp.tzinfo is None:
+            # A timestamp with no offset is local time. Make it timezone-aware.
+            timestamp = timestamp.astimezone()
         alt = float(match["alt"]) if match["alt"] else None
         return float(match["lat"]), float(match["lon"]), alt, timestamp
 
@@ -63,14 +103,18 @@ def read_phone_log(path=PHONE_LOG_PATH):
 
 
 def get_location():
-    """Get the current location. Returns (lat, lon, alt).
+    """Get the current position. Returns a Position.
 
     The Swift helper is the first source. When the helper gives no position, the
     last position in the phone log is the second source, and a status line on
     stderr gives the reason and the age of that position.
+
+    When the macOS fix is older than STALE_AFTER, the phone log is also read, and
+    the newer of the two positions is used. A status line gives the source and
+    the age.
     """
     try:
-        return _get_helper_location()
+        position = _get_helper_location()
     except (RuntimeError, subprocess.TimeoutExpired) as helper_error:
         try:
             lat, lon, alt, timestamp = read_phone_log()
@@ -86,7 +130,28 @@ def get_location():
             f"({_format_age(timestamp)} old)",
             file=sys.stderr,
         )
-        return lat, lon, alt
+        return Position(lat, lon, alt, "phone", timestamp, None)
+
+    if position.age() <= STALE_AFTER:
+        return position
+
+    mac_note = (
+        f"the macOS position is from {position.fix_time.isoformat()} "
+        f"({_format_age(position.fix_time)} old)"
+    )
+    try:
+        lat, lon, alt, timestamp = read_phone_log()
+    except (OSError, RuntimeError):
+        timestamp = None
+    if timestamp is not None and timestamp > position.fix_time:
+        print(
+            f"status: {mac_note}; using the newer phone log position from "
+            f"{timestamp.isoformat()} ({_format_age(timestamp)} old)",
+            file=sys.stderr,
+        )
+        return Position(lat, lon, alt, "phone", timestamp, None)
+    print(f"status: {mac_note}", file=sys.stderr)
+    return position
 
 
 def _format_age(timestamp):
@@ -103,28 +168,33 @@ def _format_age(timestamp):
 
 
 def reverse_geocode(lat, lon):
-    """Reverse-geocode coordinates via Nominatim. Returns place name or fallback."""
-    try:
-        from geopy.geocoders import Nominatim
+    """Reverse-geocode coordinates via Nominatim. Returns "City, Country", or None.
 
-        geolocator = Nominatim(user_agent="location-inserter-macos/1.0")
+    A network or geocoder failure gives None. Other errors, for example a
+    missing geopy package, are raised.
+    """
+    from geopy.exc import GeopyError
+    from geopy.geocoders import Nominatim
+
+    geolocator = Nominatim(user_agent="location-inserter-macos/1.0")
+    try:
         result = geolocator.reverse(f"{lat}, {lon}", language="en")
-        if result and result.raw.get("address"):
-            addr = result.raw["address"]
-            city = (
-                addr.get("city")
-                or addr.get("town")
-                or addr.get("village")
-                or addr.get("hamlet")
-                or addr.get("county")
-            )
-            country = addr.get("country")
-            parts = [p for p in (city, country) if p]
-            if parts:
-                return ", ".join(parts)
-    except Exception:
-        pass
-    return "Geocoding unavailable"
+    except (GeopyError, OSError):
+        return None
+    if result and result.raw.get("address"):
+        addr = result.raw["address"]
+        city = (
+            addr.get("city")
+            or addr.get("town")
+            or addr.get("village")
+            or addr.get("hamlet")
+            or addr.get("county")
+        )
+        country = addr.get("country")
+        parts = [p for p in (city, country) if p]
+        if parts:
+            return ", ".join(parts)
+    return None
 
 
 def format_coordinate(value, pos_suffix, neg_suffix):
@@ -134,8 +204,12 @@ def format_coordinate(value, pos_suffix, neg_suffix):
 
 
 def format_location_line(lat, lon, alt, place):
-    """Return the one-line location string used in signatures and at-cursor output."""
+    """Return the one-line location string for the at-cursor output.
+
+    When place is None (geocoding failed), the line has no place part.
+    """
     lat_str = format_coordinate(lat, "°N", "°S")
     lon_str = format_coordinate(lon, "°E", "°W")
     alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
-    return f"{lat_str}, {lon_str}, {alt_str} | {place}"
+    line = f"{lat_str}, {lon_str}, {alt_str}"
+    return f"{line} | {place}" if place else line

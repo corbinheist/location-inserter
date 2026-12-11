@@ -1,6 +1,30 @@
 import CoreLocation
 import Foundation
 
+/// Print one position as `lat,lon,alt,fix_epoch,h_accuracy`.
+/// The altitude field is empty when CoreLocation reports no valid altitude
+/// (verticalAccuracy <= 0). fix_epoch is the fix time in seconds since 1970.
+func emit(_ loc: CLLocation) {
+    let alt = loc.verticalAccuracy > 0 ? String(loc.altitude) : ""
+    let fields = [
+        String(loc.coordinate.latitude),
+        String(loc.coordinate.longitude),
+        alt,
+        String(loc.timestamp.timeIntervalSince1970),
+        String(loc.horizontalAccuracy),
+    ]
+    print(fields.joined(separator: ","))
+}
+
+/// A fix with a negative horizontal accuracy has no valid coordinates.
+func isValid(_ loc: CLLocation) -> Bool {
+    loc.horizontalAccuracy >= 0
+}
+
+/// A fix younger than this ends the wait. CoreLocation often delivers its cached
+/// fix first, so an older fix is kept, and the helper waits for a fresh one.
+let freshAge: TimeInterval = 60
+
 class LocationDelegate: NSObject, CLLocationManagerDelegate {
     var location: CLLocation?
     var error: Error?
@@ -32,10 +56,18 @@ class LocationDelegate: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        if let loc = locations.first {
+        // CoreLocation orders the fixes from oldest to newest. Keep the newest valid
+        // fix, and stop only when it is fresh.
+        guard let loc = locations.last(where: isValid) else { return }
+        if location.map({ loc.timestamp > $0.timestamp }) ?? true {
             location = loc
+        }
+        let age = -loc.timestamp.timeIntervalSinceNow
+        if age <= freshAge {
             done = true
             manager.stopUpdatingLocation()
+        } else {
+            fputs("status: fix is \(Int(age))s old, waiting for a fresh fix\n", stderr)
         }
     }
 
@@ -58,18 +90,24 @@ let manager = CLLocationManager()
 manager.delegate = delegate
 manager.requestWhenInUseAuthorization()
 
-let deadline = Date().addingTimeInterval(25)
+let start = Date()
+let deadline = start.addingTimeInterval(25)
+/// With an old fix in hand, wait at most this long for a fresh one.
+let staleWait: TimeInterval = 10
 while !delegate.done, Date() < deadline {
+    if delegate.location != nil, Date().timeIntervalSince(start) > staleWait {
+        break
+    }
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 }
 
 if let loc = delegate.location {
-    print("\(loc.coordinate.latitude),\(loc.coordinate.longitude),\(loc.altitude)")
-} else if let cached = manager.location {
+    emit(loc)
+} else if let cached = manager.location, isValid(cached) {
     // No fresh fix before the deadline. Use the last fix that macOS holds.
     let age = Int(-cached.timestamp.timeIntervalSinceNow)
     fputs("status: no fresh fix, using cached location (\(age)s old)\n", stderr)
-    print("\(cached.coordinate.latitude),\(cached.coordinate.longitude),\(cached.altitude)")
+    emit(cached)
 } else if let err = delegate.error {
     fputs("Error: \(err.localizedDescription)\n", stderr)
     exit(1)
