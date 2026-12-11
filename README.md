@@ -101,6 +101,7 @@ Three one-time grants are required:
 - **Match:** the nearest note in `atlas/` with `coordinates:` within 25 km. A position within 25 km of `home/Home.md` gives `[[Home]]`.
 - **No match:** an unresolved link in the atlas naming format: `<Place> <ISO3>`, or `<Place> <state>` in the USA. Create the note when you want it on the map.
 - **Rules:** the writer only adds links and never removes one. It changes only notes that exist, edits the frontmatter line by line, and changes nothing on a second run with the same data.
+- **Your edits win:** a link the writer added once is never added again, so a link you remove stays removed (state: `~/.local/state/location-inserter-written.json`). A note with uncommitted edits gets its link but no commit, so the writer never commits your edits under its own author. A note with CRLF line endings or a block-scalar `location:` is skipped.
 - **Extras:** it copies new phone-log lines to `~/.local/share/location-inserter/phone-log.txt`, and it posts a notification when the phone log has no position for today.
 
 ```sh

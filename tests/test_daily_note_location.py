@@ -32,6 +32,14 @@ def place_note(lat, lon, inline=True):
     return f"---\naliases:\nparent:\n{coords}\nlast_visited:\n---\n# Place\n"
 
 
+@pytest.fixture(autouse=True)
+def isolated_state(tmp_path, monkeypatch):
+    """Keep every test away from the real lock, archive and state files."""
+    monkeypatch.setattr(w, "LOCK_PATH", tmp_path / "state" / "writer.lock")
+    monkeypatch.setattr(w, "ARCHIVE_PATH", tmp_path / "share" / "phone-log.txt")
+    monkeypatch.setattr(w, "WRITTEN_PATH", tmp_path / "state" / "written.json")
+
+
 @pytest.fixture
 def vault(tmp_path):
     root = tmp_path / "vault"
@@ -130,7 +138,7 @@ class TestLinksForDay:
             w.Sample(day, 40.0, -3.0, "garmin"),
         ]
         geocode = MagicMock(side_effect=["Somewhere DEU", "Elsewhere ESP"])
-        assert w.links_for_day(samples, places, None, geocode=geocode) == [
+        assert w.links_for_day(samples, places, None, geocode=geocode, pause_s=0) == [
             "Paris FRA",
             "Somewhere DEU",
             "Elsewhere ESP",
@@ -203,8 +211,6 @@ class TestArchivePhoneLog:
 class TestMain:
     @pytest.fixture
     def run(self, vault, tmp_path, monkeypatch):
-        monkeypatch.setattr(w, "LOCK_PATH", tmp_path / "state" / "writer.lock")
-        monkeypatch.setattr(w, "ARCHIVE_PATH", tmp_path / "share" / "phone-log.txt")
         monkeypatch.setattr(w, "notify", MagicMock())
         monkeypatch.setattr(w, "unresolved_name", lambda *_: None)
         today = date.today()
@@ -250,24 +256,10 @@ class TestMain:
     def test_commits_with_own_author(self, run, vault, monkeypatch):
         monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
         monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+        git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.com"]
         subprocess.run(["git", "init", "-q", str(vault)], check=True)
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(vault),
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "init",
-            ],
-            check=True,
-        )
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
         with patch.object(subprocess, "run", wraps=subprocess.run) as spy:
             w.main(
                 [
@@ -282,3 +274,115 @@ class TestMain:
         commit_calls = [c for c in spy.call_args_list if "commit" in c.args[0]]
         assert commit_calls
         assert f"--author={w.GIT_AUTHOR}" in commit_calls[0].args[0]
+
+
+class TestShapes:
+    def test_inline_flow_list(self):
+        text = DAILY.format(day="d").replace("location:\n", 'location: ["[[A]]", "[[B]]"]\n')
+        out = w.add_location_links(text, ["B", "C"])
+        assert 'location:\n  - "[[A]]"\n  - "[[B]]"\n  - "[[C]]"\ncssClasses:' in out
+
+    def test_empty_flow_list(self):
+        text = DAILY.format(day="d").replace("location:\n", "location: []\n")
+        assert 'location:\n  - "[[C]]"\ncssClasses:' in w.add_location_links(text, ["C"])
+
+    def test_comment_after_key(self):
+        text = DAILY.format(day="d").replace("location:\n", "location: # where\n")
+        assert 'location:\n  - "[[C]]"\ncssClasses:' in w.add_location_links(text, ["C"])
+
+    def test_zero_indent_items_keep_their_indent(self):
+        text = DAILY.format(day="d").replace("location:\n", 'location:\n- "[[A]]"\n')
+        assert 'location:\n- "[[A]]"\n- "[[C]]"\ncssClasses:' in w.add_location_links(text, ["C"])
+
+    def test_path_link_counts_as_present(self):
+        text = DAILY.format(day="d").replace(
+            "location:\n", 'location:\n  - "[[atlas/Paris FRA|Paris]]"\n'
+        )
+        assert w.add_location_links(text, ["Paris FRA"]) == text
+
+    def test_block_scalar_is_unsupported(self):
+        text = DAILY.format(day="d").replace("location:\n", "location: >\n  text\n")
+        with pytest.raises(w.UnsupportedShape):
+            w.add_location_links(text, ["C"])
+
+    def test_crlf_is_unsupported(self):
+        with pytest.raises(w.UnsupportedShape):
+            w.add_location_links(DAILY.format(day="d").replace("\n", "\r\n"), ["C"])
+
+    def test_body_location_line_is_not_the_key(self):
+        text = "---\ntype: x\n---\nlocation: not frontmatter\n"
+        out = w.add_location_links(text, ["C"])
+        assert out.startswith('---\ntype: x\nlocation:\n  - "[[C]]"\n---\n')
+        assert out.endswith("location: not frontmatter\n")
+
+
+class TestNames:
+    def _name(self, address):
+        geo = MagicMock()
+        result = MagicMock()
+        result.raw = {"address": address}
+        geo.reverse.return_value = result
+        with patch("geopy.geocoders.Nominatim", return_value=geo):
+            return w.unresolved_name(0.0, 0.0)
+
+    def test_us_without_state(self):
+        assert self._name({"town": "Somewhere", "country_code": "us"}) == "Somewhere USA"
+
+    def test_link_characters_are_removed(self):
+        assert self._name({"town": "A|B [x]", "country_code": "fr"}) == "A B  x FRA"
+
+
+class TestMainSafety(TestMain):
+    def test_removed_link_is_not_added_again(self, run):
+        assert run() == 0
+        self.note.write_text(self.note.read_text().replace('  - "[[Paris FRA]]"\n', ""))
+        assert run() == 0
+        assert "[[Paris FRA]]" not in self.note.read_text()
+
+    def test_unsupported_note_is_skipped(self, run):
+        self.note.write_text(self.note.read_text().replace("location:\n", "location: |\n  x\n"))
+        before = self.note.read_text()
+        assert run() == 0
+        assert self.note.read_text() == before
+
+    def _git_vault(self, vault, monkeypatch):
+        monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+        monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+        git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+        return git
+
+    def _main(self, vault):
+        args = ["--vault", str(vault), "--lake", str(vault / "none")]
+        return w.main([*args, "--phone-log", str(self.phone)])
+
+    def test_note_with_human_edits_is_written_but_not_committed(self, run, vault, monkeypatch):
+        git = self._git_vault(vault, monkeypatch)
+        self.note.write_text(self.note.read_text() + "A human edit.\n")
+        assert self._main(vault) == 0
+        assert "[[Paris FRA]]" in self.note.read_text()
+        log = subprocess.run([*git, "log", "--format=%an"], capture_output=True, text=True)
+        assert "Location Writer" not in log.stdout
+
+    def test_other_staged_files_stay_out_of_the_commit(self, run, vault, monkeypatch):
+        git = self._git_vault(vault, monkeypatch)
+        (vault / "other.md").write_text("staged by a human\n")
+        subprocess.run([*git, "add", "other.md"], check=True)
+        assert self._main(vault) == 0
+        shown = subprocess.run(
+            [*git, "show", "--name-only", "--format=%an"], capture_output=True, text=True
+        ).stdout
+        assert "Location Writer" in shown
+        assert "other.md" not in shown
+
+    def test_commit_failure_notifies_and_fails(self, run, vault, monkeypatch):
+        self._git_vault(vault, monkeypatch)
+        monkeypatch.setattr(
+            w,
+            "commit_changes",
+            MagicMock(side_effect=subprocess.CalledProcessError(1, ["git", "commit"])),
+        )
+        assert self._main(vault) == 1
+        w.notify.assert_called()

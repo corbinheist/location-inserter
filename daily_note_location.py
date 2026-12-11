@@ -28,6 +28,7 @@ import math
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -38,15 +39,26 @@ DEFAULT_VAULT = Path.home() / "git" / "corbin-vault"
 DEFAULT_LAKE = Path.home() / "git" / "health-ledger" / "data" / "lake" / "raw" / "garmin" / "api"
 ARCHIVE_PATH = Path.home() / ".local" / "share" / "location-inserter" / "phone-log.txt"
 LOCK_PATH = Path.home() / ".local" / "state" / "location-inserter-writer.lock"
+# Every (day, link) pair the writer added. A pair in this file is never added again,
+# so a link that Corbin removes stays removed.
+WRITTEN_PATH = Path.home() / ".local" / "state" / "location-inserter-written.json"
 HOME_NOTE = Path("home") / "Home.md"
 HOME_LINK = "Home"
 MATCH_RADIUS_KM = 25.0
 GIT_AUTHOR = "Location Writer <location-writer@automation.local>"
+# Nominatim allows one request per second.
+GEOCODE_PAUSE_S = 1.1
 
 _COORD_INLINE = re.compile(r"^coordinates:\s*\[\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\]\s*$")
 _COORD_KEY = re.compile(r"^coordinates:\s*$")
 _LIST_NUMBER = re.compile(r"^\s+-\s*(-?[\d.]+)\s*$")
 _LINK = re.compile(r"\[\[([^\]|#]+)")
+_LIST_ITEM = re.compile(r"^(\s*)-(\s|$)")
+_UNSAFE_LINK_CHARS = re.compile(r"[\[\]|#^]")
+
+
+class UnsupportedShape(ValueError):
+    """The note has a `location:` value that the writer does not edit safely."""
 
 
 @dataclass(frozen=True)
@@ -122,8 +134,43 @@ def read_coordinates(text: str) -> tuple[float, float] | None:
     return None
 
 
+def _link_name(item: str) -> str | None:
+    """Return the note name of the first link in a list item, without a folder path."""
+    m = _LINK.search(item)
+    return m[1].strip().split("/")[-1] if m else None
+
+
+def _scalar_items(scalar: str) -> list[str]:
+    """Split the value after `location:` into list-item texts.
+
+    Raises UnsupportedShape for a block scalar (`>` or `|`), which the writer does
+    not edit.
+    """
+    value = re.sub(r"\s+#.*$", "", scalar).strip()
+    if value.startswith("#"):
+        value = ""
+    if not value:
+        return []
+    if value[0] in ">|":
+        raise UnsupportedShape(f"block scalar: location: {value}")
+    if value.startswith("[") and not value.startswith("[["):
+        if not value.endswith("]"):
+            raise UnsupportedShape(f"unclosed flow list: location: {value}")
+        inner = value[1:-1].strip()
+        return [item.strip() for item in inner.split(",") if item.strip()]
+    return [value]
+
+
 def add_location_links(text: str, links: list[str]) -> str:
-    """Add each missing `[[link]]` to the `location:` list. Never remove one."""
+    """Add each missing `[[link]]` to the `location:` list. Never remove one.
+
+    An inline value (`location: "[[A]]"` or `location: ["[[A]]", "[[B]]"]`) becomes
+    a block list. A link with a folder path counts as present. Raises
+    UnsupportedShape for a note that the writer must not edit: CRLF line endings,
+    or a block scalar.
+    """
+    if "\r\n" in text:
+        raise UnsupportedShape("CRLF line endings")
     lines = text.split("\n")
     bounds = frontmatter_bounds(lines)
     if bounds is None:
@@ -137,16 +184,18 @@ def add_location_links(text: str, links: list[str]) -> str:
             return text
         return "\n".join(lines[:end] + ["location:", *new_items] + lines[end:])
 
-    scalar = lines[key][len("location:") :].strip()
+    scalar_items = _scalar_items(lines[key][len("location:") :])
     items_end = key + 1
-    while items_end < end and re.match(r"^\s+-\s", lines[items_end]):
+    while items_end < end and _LIST_ITEM.match(lines[items_end]):
         items_end += 1
-    item_lines = lines[key + 1 : items_end]
-    if scalar:
-        item_lines = [f"  - {scalar}", *item_lines]
+    block_items = lines[key + 1 : items_end]
+    if scalar_items and block_items:
+        raise UnsupportedShape("location: has both an inline value and list items")
 
-    present = {m.strip() for line in item_lines for m in _LINK.findall(line)}
-    new_items = [f'  - "[[{link}]]"' for link in links if link not in present]
+    indent = _LIST_ITEM.match(block_items[0])[1] if block_items else "  "
+    item_lines = block_items or [f"{indent}- {item}" for item in scalar_items]
+    present = {name for line in item_lines if (name := _link_name(line))}
+    new_items = [f'{indent}- "[[{link}]]"' for link in links if link not in present]
     if not new_items:
         return text
     return "\n".join(lines[:key] + ["location:", *item_lines, *new_items] + lines[items_end:])
@@ -245,17 +294,27 @@ def unresolved_name(lat: float, lon: float) -> str | None:
     cc = (addr.get("country_code") or "").upper()
     if not place or not cc:
         return None
+    place = _UNSAFE_LINK_CHARS.sub(" ", place).strip()
     if cc == "US":
         state = (addr.get("ISO3166-2-lvl4") or "").removeprefix("US-")
-        return f"{place} {state}".strip()
+        return f"{place} {state or 'USA'}"
     country = pycountry.countries.get(alpha_2=cc)
     return f"{place} {country.alpha_3 if country else cc}"
 
 
 def links_for_day(
-    samples: list[Sample], places: list[Place], home: Place | None, geocode=unresolved_name
+    samples: list[Sample],
+    places: list[Place],
+    home: Place | None,
+    geocode=None,
+    pause_s: float = GEOCODE_PAUSE_S,
 ) -> list[str]:
-    """Return the links for one day's samples, in order of first appearance."""
+    """Return the links for one day's samples, in order of first appearance.
+
+    geocode defaults to unresolved_name, looked up at call time. Calls to it are
+    at least pause_s apart.
+    """
+    geocode = geocode or unresolved_name
     links: list[str] = []
     unmatched: list[Sample] = []
     for sample in samples:
@@ -269,7 +328,9 @@ def links_for_day(
             continue
         if name not in links:
             links.append(name)
-    for sample in unmatched:
+    for i, sample in enumerate(unmatched):
+        if i:
+            time.sleep(pause_s)
         name = geocode(sample.lat, sample.lon)
         if name and name not in links:
             links.append(name)
@@ -294,6 +355,28 @@ def archive_phone_log(source: Path, archive: Path) -> int:
         with archive.open("a", encoding="utf-8") as f:
             f.write("\n".join(added) + "\n")
     return len(added)
+
+
+def load_written(path: Path) -> set[tuple[str, str]]:
+    try:
+        return {tuple(pair) for pair in json.loads(path.read_text())}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def save_written(path: Path, written: set[tuple[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted(written), indent=1))
+
+
+def has_uncommitted_changes(vault: Path, note: Path) -> bool:
+    """True when the note has staged or unstaged changes, or git cannot tell."""
+    result = subprocess.run(
+        ["git", "-C", str(vault), "status", "--porcelain", "--", str(note.relative_to(vault))],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode != 0 or bool(result.stdout.strip())
 
 
 def commit_changes(vault: Path, paths: list[Path], message: str) -> bool:
@@ -351,30 +434,64 @@ def main(argv: list[str] | None = None) -> int:
     places, home = load_places(args.vault)
     log(f"{len(places)} atlas places, home {'set' if home else 'NOT SET'}")
 
+    written = load_written(WRITTEN_PATH)
     touched: list[Path] = []
+    to_commit: list[Path] = []
     for day in days:
         note = args.vault / "daily-notes" / f"{day.isoformat()}.md"
         day_samples = [s for s in samples if s.day == day]
         if not note.exists() or not day_samples:
             continue
-        links = links_for_day(day_samples, places, home)
-        text = note.read_text(encoding="utf-8")
-        new_text = add_location_links(text, links)
-        if new_text == text:
+        key = day.isoformat()
+        links = [
+            link for link in links_for_day(day_samples, places, home) if (key, link) not in written
+        ]
+        if not links:
             continue
-        log(f"  {note.name}: add {', '.join(links)}")
-        if not args.dry_run:
-            note.write_text(new_text, encoding="utf-8")
+        text = note.read_text(encoding="utf-8")
+        try:
+            new_text = add_location_links(text, links)
+        except UnsupportedShape as e:
+            log(f"  {note.name}: skipped, {e}")
+            continue
+        if new_text == text:
+            written.update((key, link) for link in links)
+            continue
+        added = [link for link in links if f"[[{link}]]" not in text]
+        log(f"  {note.name}: add {', '.join(added)}")
+        if args.dry_run:
+            touched.append(note)
+            continue
+        # A note with uncommitted edits gets the links but no commit, so the
+        # writer never commits a human edit under its own author.
+        clean = args.no_commit or not has_uncommitted_changes(args.vault, note)
+        note.write_text(new_text, encoding="utf-8")
+        written.update((key, link) for link in links)
         touched.append(note)
+        if clean:
+            to_commit.append(note)
+        else:
+            log(f"  {note.name}: has uncommitted edits, not committed")
 
+    if not args.dry_run:
+        save_written(WRITTEN_PATH, written)
     if not touched:
         log("no changes")
         return 0
-    if not args.dry_run and not args.no_commit:
-        names = ", ".join(p.stem for p in touched)
-        message = f"location-writer: daily-note places {names}\n\nAutomated by location-inserter"
-        if commit_changes(args.vault, touched, message):
-            log(f"committed {len(touched)} note(s)")
+    if args.dry_run:
+        log(f"dry run: {len(touched)} note(s) would change")
+        return 0
+    if args.no_commit or not to_commit:
+        return 0
+    names = ", ".join(p.stem for p in to_commit)
+    message = f"location-writer: daily-note places {names}\n\nAutomated by location-inserter"
+    try:
+        if commit_changes(args.vault, to_commit, message):
+            log(f"committed {len(to_commit)} note(s)")
+    except subprocess.CalledProcessError as e:
+        log(f"commit failed: {e}")
+        notify("Location Writer", "The vault commit failed; see location-writer.log")
+        return 1
     return 0
 
 
