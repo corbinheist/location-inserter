@@ -1,6 +1,26 @@
 import CoreLocation
 import Foundation
 
+/// Print one position as `lat,lon,alt,fix_epoch,h_accuracy`.
+/// The altitude field is empty when CoreLocation reports no valid altitude
+/// (verticalAccuracy <= 0). fix_epoch is the fix time in seconds since 1970.
+func emit(_ loc: CLLocation) {
+    let alt = loc.verticalAccuracy > 0 ? String(loc.altitude) : ""
+    let fields = [
+        String(loc.coordinate.latitude),
+        String(loc.coordinate.longitude),
+        alt,
+        String(loc.timestamp.timeIntervalSince1970),
+        String(loc.horizontalAccuracy),
+    ]
+    print(fields.joined(separator: ","))
+}
+
+/// A fix with a negative horizontal accuracy has no valid coordinates.
+func isValid(_ loc: CLLocation) -> Bool {
+    loc.horizontalAccuracy >= 0
+}
+
 class LocationDelegate: NSObject, CLLocationManagerDelegate {
     var location: CLLocation?
     var error: Error?
@@ -32,7 +52,8 @@ class LocationDelegate: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        if let loc = locations.first {
+        // CoreLocation orders the fixes from oldest to newest. Use the newest valid fix.
+        if let loc = locations.last(where: isValid) {
             location = loc
             done = true
             manager.stopUpdatingLocation()
@@ -64,12 +85,12 @@ while !delegate.done, Date() < deadline {
 }
 
 if let loc = delegate.location {
-    print("\(loc.coordinate.latitude),\(loc.coordinate.longitude),\(loc.altitude)")
-} else if let cached = manager.location {
+    emit(loc)
+} else if let cached = manager.location, isValid(cached) {
     // No fresh fix before the deadline. Use the last fix that macOS holds.
     let age = Int(-cached.timestamp.timeIntervalSinceNow)
     fputs("status: no fresh fix, using cached location (\(age)s old)\n", stderr)
-    print("\(cached.coordinate.latitude),\(cached.coordinate.longitude),\(cached.altitude)")
+    emit(cached)
 } else if let err = delegate.error {
     fputs("Error: \(err.localizedDescription)\n", stderr)
     exit(1)

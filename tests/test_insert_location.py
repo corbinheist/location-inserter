@@ -1,10 +1,12 @@
 """Tests for location.py and insert_location.py — all external dependencies mocked."""
 
 import subprocess
-from datetime import datetime, timedelta, timezone
+import time
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
+from geopy.exc import GeocoderUnavailable
 
 import insert_location
 import location
@@ -39,6 +41,10 @@ class TestFormatLocationLine:
     def test_none_altitude(self):
         line = location.format_location_line(67.30, 14.44, None, "Bodø, Norway")
         assert line == "67.30°N, 14.44°E, N/A | Bodø, Norway"
+
+    def test_no_place(self):
+        line = location.format_location_line(67.30, 14.44, 5.0, None)
+        assert line == "67.30°N, 14.44°E, 5.00m"
 
 
 IDENTITY = {"name": "Corbin Heist", "phone": "+1 (555) 555 5555", "email": "c@example.com"}
@@ -129,32 +135,96 @@ class TestReverseGeocode:
         with patch("geopy.geocoders.Nominatim", mock_nominatim_cls):
             result = location.reverse_geocode(0.0, 0.0)
 
-        assert result == "Geocoding unavailable"
+        assert result is None
 
     @patch("location.Nominatim", create=True)
     def test_network_error(self, mock_nominatim_cls):
         mock_geo = MagicMock()
-        mock_geo.reverse.side_effect = Exception("Network error")
+        mock_geo.reverse.side_effect = GeocoderUnavailable("Network error")
         mock_nominatim_cls.return_value = mock_geo
 
         with patch("geopy.geocoders.Nominatim", mock_nominatim_cls):
             result = location.reverse_geocode(37.78, -122.42)
 
-        assert result == "Geocoding unavailable"
+        assert result is None
+
+    @patch("location.Nominatim", create=True)
+    def test_socket_error(self, mock_nominatim_cls):
+        mock_geo = MagicMock()
+        mock_geo.reverse.side_effect = OSError("Connection reset")
+        mock_nominatim_cls.return_value = mock_geo
+
+        with patch("geopy.geocoders.Nominatim", mock_nominatim_cls):
+            assert location.reverse_geocode(37.78, -122.42) is None
+
+    @patch("location.Nominatim", create=True)
+    def test_other_error_is_raised(self, mock_nominatim_cls):
+        mock_geo = MagicMock()
+        mock_geo.reverse.side_effect = ValueError("a bug, not a network failure")
+        mock_nominatim_cls.return_value = mock_geo
+
+        with (
+            patch("geopy.geocoders.Nominatim", mock_nominatim_cls),
+            pytest.raises(ValueError),
+        ):
+            location.reverse_geocode(37.78, -122.42)
 
 
 NO_PHONE_LOG = patch("location.read_phone_log", side_effect=FileNotFoundError("no phone log"))
 
 
+def helper_line(lat=37.78, lon=-122.42, alt="10.5", age_s=5, accuracy="35.0"):
+    """Return one line of helper output for a fix that is age_s seconds old."""
+    return f"{lat},{lon},{alt},{time.time() - age_s},{accuracy}\n"
+
+
 class TestGetLocation:
     @patch("location.subprocess.run")
     @patch("location.os.path.exists", return_value=True)
-    def test_successful_parse(self, mock_exists, mock_run):
+    def test_successful_parse(self, mock_exists, mock_run, capsys):
+        mock_run.return_value = MagicMock(returncode=0, stdout=helper_line(), stderr="")
+        position = location.get_location()
+        assert position.lat == pytest.approx(37.78)
+        assert position.lon == pytest.approx(-122.42)
+        assert position.alt == pytest.approx(10.5)
+        assert position.source == "mac"
+        assert position.accuracy_m == pytest.approx(35.0)
+        assert position.age() < timedelta(minutes=1)
+        assert capsys.readouterr().err == ""
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_empty_altitude_gives_none(self, mock_exists, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout=helper_line(alt=""), stderr="")
+        assert location.get_location().alt is None
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_stale_fix_gives_status_line(self, mock_exists, mock_run, capsys):
+        mock_run.return_value = MagicMock(
+            returncode=0, stdout=helper_line(age_s=3 * 3600), stderr=""
+        )
+        position = location.get_location()
+        assert position.source == "mac"
+        err = capsys.readouterr().err
+        assert "the macOS position is from" in err
+        assert "3 h 0 min old" in err
+
+    @NO_PHONE_LOG
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_old_three_field_output_is_rejected(self, mock_exists, mock_run, mock_log):
         mock_run.return_value = MagicMock(returncode=0, stdout="37.78,-122.42,10.5\n", stderr="")
-        lat, lon, alt = location.get_location()
-        assert lat == pytest.approx(37.78)
-        assert lon == pytest.approx(-122.42)
-        assert alt == pytest.approx(10.5)
+        with pytest.raises(RuntimeError, match="Unexpected helper output"):
+            location.get_location()
+
+    @NO_PHONE_LOG
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_non_numeric_field_is_rejected(self, mock_exists, mock_run, mock_log):
+        mock_run.return_value = MagicMock(returncode=0, stdout="a,b,c,d,e\n", stderr="")
+        with pytest.raises(RuntimeError, match="Unexpected helper output"):
+            location.get_location()
 
     @NO_PHONE_LOG
     @patch("location.os.path.exists", return_value=False)
@@ -198,7 +268,11 @@ class TestGetLocation:
         )
         timestamp = datetime(2026, 11, 17, 6, 3, 43, tzinfo=timezone(timedelta(hours=1)))
         with patch("location.read_phone_log", return_value=(60.1, 11.57, 6.59, timestamp)):
-            assert location.get_location() == (60.1, 11.57, 6.59)
+            position = location.get_location()
+        assert (position.lat, position.lon, position.alt) == (60.1, 11.57, 6.59)
+        assert position.source == "phone"
+        assert position.fix_time == timestamp
+        assert position.accuracy_m is None
         captured = capsys.readouterr()
         assert captured.out == ""
         assert "No location fix within timeout" in captured.err
@@ -207,7 +281,7 @@ class TestGetLocation:
     @patch("location.subprocess.run")
     @patch("location.os.path.exists", return_value=True)
     def test_helper_success_does_not_read_phone_log(self, mock_exists, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="37.78,-122.42,10.5\n", stderr="")
+        mock_run.return_value = MagicMock(returncode=0, stdout=helper_line(), stderr="")
         with patch("location.read_phone_log") as mock_log:
             location.get_location()
         mock_log.assert_not_called()
@@ -252,10 +326,20 @@ class TestReadPhoneLog:
             location.read_phone_log(str(tmp_path / "absent.txt"))
 
 
+def position(lat, lon, alt):
+    return location.Position(lat, lon, alt, "mac", datetime.now(UTC), 10.0)
+
+
+class TestPositionAge:
+    def test_future_fix_time_gives_zero(self):
+        future = location.Position(0, 0, None, "mac", datetime.now(UTC) + timedelta(hours=1), 5)
+        assert future.age() == timedelta(0)
+
+
 class TestMain:
     @patch("insert_location.load_identity", return_value=IDENTITY)
     @patch("insert_location.reverse_geocode", return_value="San Francisco, United States")
-    @patch("insert_location.get_location", return_value=(37.78, -122.42, 10.5))
+    @patch("insert_location.get_location", return_value=position(37.78, -122.42, 10.5))
     def test_full_output(self, mock_loc, mock_geo, mock_id, capsys):
         insert_location.main()
         captured = capsys.readouterr()
@@ -268,11 +352,20 @@ class TestMain:
 
     @patch("insert_location.load_identity", return_value=None)
     @patch("insert_location.reverse_geocode", return_value="Null Island")
-    @patch("insert_location.get_location", return_value=(0.0, 0.0, 0.0))
+    @patch("insert_location.get_location", return_value=position(0.0, 0.0, 0.0))
     def test_zero_coords(self, mock_loc, mock_geo, mock_id, capsys):
         insert_location.main()
         captured = capsys.readouterr()
         assert "0.00°N, 0.00°E, 0.00m | Null Island" in captured.out
+
+    @patch("insert_location.load_identity", return_value=None)
+    @patch("insert_location.reverse_geocode", return_value=None)
+    @patch("insert_location.get_location", return_value=position(48.86, 2.29, None))
+    def test_geocoding_failure_omits_place(self, mock_loc, mock_geo, mock_id, capsys):
+        insert_location.main()
+        captured = capsys.readouterr()
+        assert captured.out == "48.86°N, 2.29°E, N/A\n"
+        assert "geocoding failed" in captured.err
 
     @patch("insert_location.load_identity", return_value=None)
     @patch("insert_location.get_location", side_effect=RuntimeError("No GPS"))

@@ -40,13 +40,15 @@ def format_signature_lines(lat, lon, alt, place, identity):
 def main():
     try:
         identity = load_identity()
-        lat, lon, alt = get_location()
+        position = get_location()
     except (RuntimeError, TimeoutError, subprocess.TimeoutExpired) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    place = reverse_geocode(lat, lon)
-    for line in format_signature_lines(lat, lon, alt, place, identity):
+    place = reverse_geocode(position.lat, position.lon)
+    if place is None:
+        print("status: no place name, because geocoding failed", file=sys.stderr)
+    for line in format_signature_lines(position.lat, position.lon, position.alt, place, identity):
         print(line)
 
 
