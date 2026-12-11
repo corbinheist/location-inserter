@@ -16,6 +16,8 @@ jobs:
       - name: Verify universal binary
         run: |
           lipo -info LocationInserter.app/Contents/MacOS/get_location | grep -q "x86_64 arm64"
+      - name: Verify release archive
+        run: make release VERSION=ci && make release-check VERSION=ci
 
   test:
     runs-on: macos-latest

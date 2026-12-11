@@ -17,9 +17,11 @@ class LocationDelegate: NSObject, CLLocationManagerDelegate {
             error = NSError(
                 domain: "LocationInserter",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey:
-                    "Location Services denied. Grant access in:\n" +
-                    "  System Settings > Privacy & Security > Location Services"]
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Location Services denied. Grant access in:\n" +
+                        "  System Settings > Privacy & Security > Location Services",
+                ]
             )
             done = true
         case .notDetermined:
