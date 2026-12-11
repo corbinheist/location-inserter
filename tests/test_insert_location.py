@@ -1,7 +1,10 @@
 """Tests for insert_location.py — all external dependencies mocked."""
 
 import io
+import json
+import os
 import subprocess
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -140,24 +143,24 @@ class TestGetLocation:
 
 class TestMain:
     @patch("insert_location.reverse_geocode", return_value="San Francisco, United States")
-    @patch("insert_location.get_location", return_value=(37.78, -122.42, 10.5))
+    @patch("insert_location.get_fix", return_value=(37.78, -122.42, 10.5, "ip"))
     def test_full_output(self, mock_loc, mock_geo, capsys):
-        insert_location.main()
+        insert_location.main([])
         captured = capsys.readouterr()
         assert "37.78°N, 122.42°W, 10.50m" in captured.out
         assert captured.out.splitlines()[1] == "San Francisco, United States"
 
     @patch("insert_location.reverse_geocode", return_value="Null Island")
-    @patch("insert_location.get_location", return_value=(0.0, 0.0, 0.0))
+    @patch("insert_location.get_fix", return_value=(0.0, 0.0, 0.0, "ip"))
     def test_zero_coords(self, mock_loc, mock_geo, capsys):
-        insert_location.main()
+        insert_location.main([])
         captured = capsys.readouterr()
         assert "0.00°N, 0.00°E, 0.00m" in captured.out
 
-    @patch("insert_location.get_location", side_effect=RuntimeError("No GPS"))
+    @patch("insert_location.get_fix", side_effect=RuntimeError("No GPS"))
     def test_location_error_exits(self, mock_loc):
         with pytest.raises(SystemExit) as exc_info:
-            insert_location.main()
+            insert_location.main([])
         assert exc_info.value.code == 1
 
 
@@ -264,24 +267,24 @@ class TestLinuxSources:
 class TestMainNoAltitude:
     @patch("insert_location.ground_elevation", return_value=134.0)
     @patch("insert_location.reverse_geocode", return_value="North Bend, United States")
-    @patch("insert_location.get_location", return_value=(47.49, -121.80, None))
+    @patch("insert_location.get_fix", return_value=(47.49, -121.80, None, "ip"))
     def test_ground_elevation_fills_altitude(self, mock_loc, mock_geo, mock_elev, capsys):
-        insert_location.main()
+        insert_location.main([])
         assert capsys.readouterr().out == "47.49°N, 121.80°W, 134.00m\nNorth Bend, United States\n"
         mock_elev.assert_called_once_with(47.49, -121.80)
 
     @patch("insert_location.ground_elevation", return_value=None)
     @patch("insert_location.reverse_geocode", return_value="North Bend, United States")
-    @patch("insert_location.get_location", return_value=(47.49, -121.80, None))
+    @patch("insert_location.get_fix", return_value=(47.49, -121.80, None, "ip"))
     def test_altitude_na_when_lookup_fails(self, mock_loc, mock_geo, mock_elev, capsys):
-        insert_location.main()
+        insert_location.main([])
         assert "47.49°N, 121.80°W, N/A" in capsys.readouterr().out
 
     @patch("insert_location.ground_elevation")
     @patch("insert_location.reverse_geocode", return_value="X")
-    @patch("insert_location.get_location", return_value=(1.0, 2.0, 50.0))
+    @patch("insert_location.get_fix", return_value=(1.0, 2.0, 50.0, "ip"))
     def test_measured_altitude_skips_lookup(self, mock_loc, mock_geo, mock_elev, capsys):
-        insert_location.main()
+        insert_location.main([])
         mock_elev.assert_not_called()
 
 
@@ -296,3 +299,126 @@ class TestGroundElevation:
     @patch("insert_location.urllib.request.urlopen", side_effect=OSError("offline"))
     def test_offline(self, mock_open):
         assert insert_location.ground_elevation(59.91, 10.75) is None
+
+
+RECORD = {
+    "lat": 47.49,
+    "lon": -121.80,
+    "alt": 134.0,
+    "alt_source": "ground",
+    "source": "ip",
+    "place": "North Bend, United States",
+}
+TEXT = "47.49°N, 121.80°W, 134.00m\nNorth Bend, United States\n"
+
+
+def read_log():
+    with open(insert_location.LOG_FILE) as f:
+        return [json.loads(line) for line in f]
+
+
+class TestCacheAndLog:
+    @patch("insert_location.resolve", return_value=dict(RECORD))
+    def test_fresh_run_prints_caches_and_logs(self, _resolve, capsys):
+        insert_location.main([])
+        assert capsys.readouterr().out == TEXT
+        cached = insert_location.load_cache()
+        assert cached["place"] == "North Bend, United States"
+        [entry] = read_log()
+        assert entry["mode"] == "fresh"
+        assert entry["source"] == "ip"
+        assert os.stat(insert_location.LOG_FILE).st_mode & 0o777 == 0o600
+
+    @patch("insert_location.refresh_in_background")
+    @patch("insert_location.resolve")
+    def test_cached_hit_skips_lookup_and_refreshes(self, mock_resolve, mock_refresh, capsys):
+        insert_location.save_cache({**RECORD, "ts": time.time()})
+        insert_location.main(["--cached"])
+        assert capsys.readouterr().out == TEXT
+        mock_resolve.assert_not_called()
+        mock_refresh.assert_called_once()
+        assert read_log()[0]["mode"] == "cached"
+
+    @patch("insert_location.refresh_in_background")
+    @patch("insert_location.resolve", return_value=dict(RECORD))
+    def test_cached_miss_when_stale(self, mock_resolve, mock_refresh, capsys):
+        insert_location.save_cache({**RECORD, "ts": time.time() - 3600})
+        insert_location.main(["--cached"])
+        assert capsys.readouterr().out == TEXT
+        mock_resolve.assert_called_once()
+        mock_refresh.assert_not_called()
+        assert read_log()[0]["mode"] == "fresh"
+
+    @patch("insert_location.refresh_in_background")
+    @patch("insert_location.resolve", return_value=dict(RECORD))
+    def test_override_bypasses_cache(self, mock_resolve, _refresh, monkeypatch, capsys):
+        insert_location.save_cache({**RECORD, "ts": time.time()})
+        monkeypatch.setenv("LOCATION_INSERTER_LLA", "1,2,3")
+        insert_location.main(["--cached"])
+        mock_resolve.assert_called_once()
+
+    @patch("insert_location.resolve", return_value=dict(RECORD))
+    def test_refresh_prints_nothing(self, _resolve, capsys):
+        insert_location.main(["--refresh"])
+        assert capsys.readouterr().out == ""
+        assert read_log()[0]["mode"] == "refresh"
+        assert insert_location.load_cache() is not None
+
+    def test_ip_fix_expires_after_ttl(self):
+        insert_location.save_cache({**RECORD, "ts": 1000.0})
+        assert insert_location.load_cache(now=1000.0 + 599) is not None
+        assert insert_location.load_cache(now=1000.0 + 601) is None
+
+    def test_future_timestamp_is_not_trusted(self):
+        insert_location.save_cache({**RECORD, "ts": 1000.0})
+        assert insert_location.load_cache(now=900.0) is None
+
+    def test_starlink_fix_expires_after_two_minutes(self):
+        insert_location.save_cache({**RECORD, "source": "starlink", "ts": 1000.0})
+        assert insert_location.load_cache(now=1000.0 + 119) is not None
+        assert insert_location.load_cache(now=1000.0 + 121) is None
+
+    def test_missing_or_corrupt_cache(self):
+        assert insert_location.load_cache() is None
+        os.makedirs(os.path.dirname(insert_location.CACHE_FILE), exist_ok=True)
+        with open(insert_location.CACHE_FILE, "w") as f:
+            f.write("{not json")
+        assert insert_location.load_cache() is None
+
+
+class TestLookupCache:
+    @patch("insert_location.ground_elevation", return_value=9.0)
+    @patch("insert_location.reverse_geocode", return_value="Oslo, Norway")
+    @patch("insert_location.get_fix", return_value=(59.9127, 10.7461, None, "ip"))
+    def test_second_resolve_at_same_point_skips_lookups(self, _fix, mock_geo, mock_elev):
+        first = insert_location.resolve()
+        second = insert_location.resolve()
+        assert first == second
+        assert mock_geo.call_count == 1
+        assert mock_elev.call_count == 1
+
+    @patch("insert_location.ground_elevation", return_value=9.0)
+    @patch("insert_location.reverse_geocode", return_value="Geocoding unavailable")
+    @patch("insert_location.get_fix", return_value=(59.9127, 10.7461, None, "ip"))
+    def test_failed_geocode_is_not_remembered(self, _fix, mock_geo, _elev):
+        insert_location.resolve()
+        insert_location.resolve()
+        assert mock_geo.call_count == 2
+
+
+class TestResolve:
+    @patch("insert_location.ground_elevation", return_value=9.0)
+    @patch("insert_location.reverse_geocode", return_value="Oslo, Norway")
+    @patch("insert_location.get_fix", return_value=(59.91, 10.75, None, "ip"))
+    def test_ground_altitude_source(self, *_):
+        record = insert_location.resolve()
+        assert record["alt"] == 9.0
+        assert record["alt_source"] == "ground"
+        assert record["source"] == "ip"
+
+    @patch("insert_location.ground_elevation")
+    @patch("insert_location.reverse_geocode", return_value="X")
+    @patch("insert_location.get_fix", return_value=(1.0, 2.0, 140.0, "starlink"))
+    def test_measured_altitude_source(self, _f, _g, mock_elev):
+        assert insert_location.resolve()["alt_source"] == "starlink"
+        mock_elev.assert_not_called()

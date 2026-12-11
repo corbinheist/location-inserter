@@ -10,7 +10,7 @@
 dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
 output=$(uv run --quiet --no-project --with-requirements "$dir/requirements.txt" \
-  python3 "$dir/insert_location.py" 2>&1)
+  python3 "$dir/insert_location.py" --cached 2>&1)
 
 if [ $? -ne 0 ]; then
   notify-send -u critical "Insert location failed" "$output"

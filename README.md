@@ -81,6 +81,18 @@ ln -s "$PWD/insert-location-linux.sh" ~/.local/bin/insert-location
 insert-location --copy   # test: copies it and shows a notification
 ```
 
+### Cache and log
+
+The hotkey path runs `insert_location.py --cached`: if the last fix is younger than 10 minutes (2 for a Starlink fix; set `LOCATION_INSERTER_CACHE_TTL` in seconds), it is typed at once (~50 ms) and a detached `--refresh` updates it for the next press. Otherwise it does a fresh lookup. Freshness is judged by time alone — the network is no evidence of place, since travel routers and hotspots move with you. An override always bypasses the cache.
+
+Place names and ground elevations are also remembered per point (4 decimals, ~11 m) in `~/.cache/location-inserter/lookups.json`, so a fresh lookup at a known spot waits only on the fix itself.
+
+Every run appends a line to `~/.local/state/location-inserter/log.jsonl` (mode 0600): time, mode (`fresh`, `cached`, `refresh`), fix source (`override`, `starlink`, `ip`, `corelocation`), lat/lon, altitude and its source (`ground` for the elevation lookup), place, and for a cached insert its age.
+
+```sh
+jq -c '{time, mode, source, place}' ~/.local/state/location-inserter/log.jsonl
+```
+
 `insert-location` types the text at the cursor with `wtype` and leaves it on the clipboard. Bind it in `~/.config/hypr/bindings.lua`:
 
 ```lua

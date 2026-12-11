@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Get current GPS location and reverse-geocode it for insertion into emails."""
 
+import argparse
+import contextlib
 import json
 import os
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -21,6 +24,27 @@ IP_GEO_URL = "https://ipinfo.io/json"
 # A dish on the local network accepts a TCP connection in a few milliseconds;
 # off Starlink the connect just hangs, so give up quickly.
 STARLINK_PROBE_TIMEOUT = 0.25
+# Cache and log, per XDG. The cache holds the last rendered text so a hotkey
+# can type it at once; the log is an append-only JSONL history of every run.
+CACHE_FILE = os.path.join(
+    os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+    "location-inserter",
+    "last.json",
+)
+LOG_FILE = os.path.join(
+    os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+    "location-inserter",
+    "log.jsonl",
+)
+LOOKUP_CACHE_FILE = os.path.join(os.path.dirname(CACHE_FILE), "lookups.json")
+# How long a cached fix may be typed without a fresh lookup. Time is the only
+# test: the network says nothing about where we are (travel routers and
+# hotspots move with us). A Starlink fix is precise, so it gets a shorter life.
+CACHE_TTL = int(os.environ.get("LOCATION_INSERTER_CACHE_TTL", "600"))
+STARLINK_CACHE_TTL = min(CACHE_TTL, 120)
+# Place names and ground elevations are remembered per point at this many
+# decimals (~11 m): reusing them is always correct, whatever the time.
+LOOKUP_DECIMALS = 4
 ELEVATION_URL = "https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}"
 
 
@@ -99,30 +123,40 @@ def ground_elevation(lat, lon):
         return None
 
 
-def get_location_linux():
-    """Best available fix on Linux. Returns (lat, lon, alt-or-None).
+def get_fix_linux():
+    """Best available fix on Linux. Returns (lat, lon, alt-or-None, source).
 
     The Starlink probe and the IP lookup run at once; the dish still wins
     when it answers, so the IP lookup only costs time it would have waited."""
     fix = location_from_override()
     if fix:
-        return fix
+        return (*fix, "override")
     with ThreadPoolExecutor(max_workers=2) as pool:
         ip_fix = pool.submit(location_from_ip)
         fix = pool.submit(location_from_starlink).result()
         if fix:
-            return fix
+            return (*fix, "starlink")
         try:
-            return ip_fix.result()
+            return (*ip_fix.result(), "ip")
         except OSError as e:
             raise RuntimeError(f"No location source available: {e}") from e
 
 
+def get_location_linux():
+    """Best available fix on Linux. Returns (lat, lon, alt-or-None)."""
+    return get_fix_linux()[:3]
+
+
+def get_fix():
+    """Returns (lat, lon, alt-or-None, source) from the platform's location source."""
+    if sys.platform == "darwin":
+        return (*get_location_macos(), "corelocation")
+    return get_fix_linux()
+
+
 def get_location():
     """Returns (lat, lon, alt-or-None) from the platform's location source."""
-    if sys.platform == "darwin":
-        return get_location_macos()
-    return get_location_linux()
+    return get_fix()[:3]
 
 
 def get_location_macos():
@@ -176,26 +210,153 @@ def format_coordinate(value, pos_suffix, neg_suffix):
     return f"{abs(value):.2f}{suffix}"
 
 
-def main():
+def _load_lookups():
     try:
-        lat, lon, alt = get_location()
+        with open(LOOKUP_CACHE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_lookups(lookups):
+    tmp = LOOKUP_CACHE_FILE + ".tmp"
+    _write_private(tmp, json.dumps(lookups), os.O_TRUNC)
+    os.replace(tmp, LOOKUP_CACHE_FILE)
+
+
+def resolve():
+    """A fresh fix, its altitude and place. Returns a record dict."""
+    lat, lon, alt, source = get_fix()
+    alt_source = source if alt is not None else None
+
+    key = f"{lat:.{LOOKUP_DECIMALS}f},{lon:.{LOOKUP_DECIMALS}f}"
+    lookups = _load_lookups()
+    known = lookups.get(key, {})
+    place = known.get("place")
+    if alt is None and known.get("ground") is not None:
+        alt, alt_source = known["ground"], "ground"
+
+    # Both lookups need only the fix, so run whichever are missing at once.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        place_future = pool.submit(reverse_geocode, lat, lon) if place is None else None
+        if alt is None:
+            alt = ground_elevation(lat, lon)
+            alt_source = "ground" if alt is not None else None
+            if alt is not None:
+                known["ground"] = alt
+        if place_future:
+            place = place_future.result()
+            if place != "Geocoding unavailable":
+                known["place"] = place
+
+    if known and lookups.get(key) != known:
+        lookups[key] = known
+        with contextlib.suppress(OSError):
+            _save_lookups(lookups)
+    return {
+        "lat": lat,
+        "lon": lon,
+        "alt": alt,
+        "alt_source": alt_source,
+        "source": source,
+        "place": place,
+    }
+
+
+def render(record):
+    """The two lines that get inserted."""
+    lat_str = format_coordinate(record["lat"], "°N", "°S")
+    lon_str = format_coordinate(record["lon"], "°E", "°W")
+    alt = record["alt"]
+    alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
+    return f"{lat_str}, {lon_str}, {alt_str}\n{record['place']}"
+
+
+def _write_private(path, text, mode):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | mode, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def save_cache(record):
+    tmp = CACHE_FILE + ".tmp"
+    _write_private(tmp, json.dumps(record), os.O_TRUNC)
+    os.replace(tmp, CACHE_FILE)
+
+
+def load_cache(now=None):
+    """The cached record if it is still young enough to type, else None."""
+    try:
+        with open(CACHE_FILE) as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    ttl = STARLINK_CACHE_TTL if record.get("source") == "starlink" else CACHE_TTL
+    age = now - record.get("ts", 0)
+    if not 0 <= age <= ttl:
+        return None
+    return record
+
+
+def log(record, mode):
+    """Append one line to the JSONL history. Never fails the insert."""
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "mode": mode, **record}
+    with contextlib.suppress(OSError):
+        _write_private(LOG_FILE, json.dumps(entry, ensure_ascii=False) + "\n", os.O_APPEND)
+
+
+def refresh_in_background():
+    """Re-resolve after the cached text is out, detached from our stdout so the
+    caller's $(...) is not held open."""
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "--refresh"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--cached",
+        action="store_true",
+        help="print the cached fix if still fresh, then refresh it in the background",
+    )
+    group.add_argument(
+        "--refresh", action="store_true", help="update the cache and log; print nothing"
+    )
+    args = parser.parse_args(argv)
+
+    if args.cached and location_from_override() is None:
+        cached = load_cache()
+        if cached:
+            print(render(cached))
+            log(
+                {k: v for k, v in cached.items() if k != "ts"}
+                | {"age_s": round(time.time() - cached["ts"])},
+                "cached",
+            )
+            sys.stdout.flush()
+            refresh_in_background()
+            return
+
+    try:
+        record = resolve()
     except (RuntimeError, TimeoutError, subprocess.TimeoutExpired) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Both lookups need only the fix, so run them at once.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        place_future = pool.submit(reverse_geocode, lat, lon)
-        if alt is None:
-            alt = ground_elevation(lat, lon)
-        place = place_future.result()
-
-    lat_str = format_coordinate(lat, "°N", "°S")
-    lon_str = format_coordinate(lon, "°E", "°W")
-    alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
-
-    print(f"{lat_str}, {lon_str}, {alt_str}")
-    print(place)
+    if not args.refresh:
+        print(render(record))
+        sys.stdout.flush()
+    log(record, "refresh" if args.refresh else "fresh")
+    with contextlib.suppress(OSError):
+        save_cache({**record, "ts": time.time()})
 
 
 if __name__ == "__main__":
