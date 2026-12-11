@@ -74,7 +74,7 @@ Linux has no CoreLocation, so `insert_location.py` takes the best fix available,
 
 When the fix has no altitude (an IP fix, or an override without one), the altitude is the ground elevation at that point from the Open-Meteo elevation API — for an IP fix, the terrain height at the city centroid. If that lookup fails too, it shows `N/A`.
 
-Requires `uv`, `wtype`, `wl-clipboard` and `libnotify` (all present on Omarchy); `grpcurl` for the dish.
+Requires `uv`, `wl-clipboard` and `libnotify` (all present on Omarchy); `grpcurl` for the dish.
 
 ```sh
 ln -s "$PWD/insert-location-linux.sh" ~/.local/bin/insert-location
@@ -93,7 +93,7 @@ Every run appends a line to `~/.local/state/location-inserter/log.jsonl` (mode 0
 jq -c '{time, mode, source, place}' ~/.local/state/location-inserter/log.jsonl
 ```
 
-`insert-location` types the text at the cursor with `wtype` and leaves it on the clipboard. Bind it in `~/.config/hypr/bindings.lua`:
+`insert-location` puts the text on the clipboard and pastes it with Omarchy's universal paste (`hyprctl dispatch 'o.universal_paste'`: Ctrl+V, or Ctrl+Shift+V in a terminal). That goes through Hyprland's `send_shortcut`, so it is safe while the hotkey's keys are still held — typing with `wtype` is not: the held Super merges into every character and fires shortcuts. Bind it in `~/.config/hypr/bindings.lua`:
 
 ```lua
 o.bind("SUPER + SHIFT + L", "Insert location", "insert-location")
@@ -103,7 +103,7 @@ For a Raycast-style searchable entry, add to `~/.config/omarchy/extensions/omarc
 
 ```jsonc
 "location": {"icon":"󰍎","label":"Location","aliases":["sig","signature"]},
-"location.type": {"icon":"󰌌","label":"Type location","action":"insert-location"},
+"location.type": {"icon":"󰌌","label":"Paste location","action":"insert-location"},
 "location.copy": {"icon":"󰆏","label":"Copy location","action":"insert-location --copy"},
 ```
 
