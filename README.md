@@ -92,3 +92,29 @@ Three one-time grants are required:
 | Location Services | GPS access | System Settings → Privacy & Security → Location Services |
 | Accessibility | Keystroke simulation (paste) | System Settings → Privacy & Security → Accessibility |
 | Automation | Control System Events | Prompted automatically on first use |
+
+## Daily-note location writer
+
+`daily_note_location.py` adds place links to the `location:` property of Obsidian daily notes (`daily-notes/YYYY-MM-DD.md`).
+
+- **Sources:** every labelled line of the phone log, and the start position of each Garmin activity in a health-ledger lake (read only).
+- **Match:** the nearest note in `atlas/` with `coordinates:` within 25 km. A position within 25 km of `home/Home.md` gives `[[Home]]`.
+- **No match:** an unresolved link in the atlas naming format: `<Place> <ISO3>`, or `<Place> <state>` in the USA. Create the note when you want it on the map.
+- **Rules:** the writer only adds links and never removes one. It changes only notes that exist, edits the frontmatter line by line, and changes nothing on a second run with the same data.
+- **Your edits win:** a link the writer added once is never added again, so a link you remove stays removed (state: `~/.local/state/location-inserter-written.json`). A note with uncommitted edits gets its link but no commit, so the writer never commits your edits under its own author. A note with CRLF line endings or a block-scalar `location:` is skipped.
+- **Extras:** it copies new phone-log lines to `~/.local/share/location-inserter/phone-log.txt`, and it posts a notification when the phone log has no position for today.
+
+```sh
+.venv/bin/python3 daily_note_location.py --dry-run --days 7   # show the changes only
+.venv/bin/python3 daily_note_location.py                       # write and commit (last 3 days)
+```
+
+### Scheduled run (LaunchAgent)
+
+```sh
+make install-writer          # daily at 21:30, with --dry-run
+make install-writer WRITE=1  # daily at 21:30, writes and commits
+make uninstall-writer
+```
+
+The log is `~/Library/Logs/location-writer.log`.

@@ -3,7 +3,15 @@ VERSION ?= dev
 BUILD_DIR = LocationInserter.app/Contents/MacOS
 SWIFT_FLAGS = -framework CoreLocation
 
-.PHONY: build install clean test lint lint-fix release release-check
+.PHONY: build install clean test lint lint-fix release release-check render-writer install-writer uninstall-writer
+
+REPO_DIR := $(shell pwd)
+WRITER_LABEL = com.corbinheist.location-writer
+WRITER_PLIST = $(HOME)/Library/LaunchAgents/$(WRITER_LABEL).plist
+# The writer runs with --dry-run until it is installed with WRITE=1.
+WRITE ?= 0
+MODE_ARG = $(if $(filter 1,$(WRITE)),,<string>--dry-run</string>)
+WRITER_OUT ?= $(WRITER_PLIST)
 
 build:
 	mkdir -p $(BUILD_DIR)
@@ -23,7 +31,7 @@ install: build
 	uv pip install -r requirements.txt
 
 test:
-	uv run --with pytest --with geopy --with geographiclib pytest tests/ -v
+	uv run --with pytest --with geopy --with geographiclib --with pycountry pytest tests/ -v
 
 lint:
 	uv run --with ruff ruff check .
@@ -60,3 +68,19 @@ release-check:
 clean:
 	rm -rf $(BUILD_DIR) LocationInserter.app/Contents/_CodeSignature build/release-check
 	rm -f location-inserter-*.tar.gz
+
+render-writer:
+	mkdir -p $(dir $(WRITER_OUT))
+	sed -e 's|@REPO_DIR@|$(REPO_DIR)|g' -e 's|@HOME@|$(HOME)|g' \
+		-e 's|@MODE_ARG@|$(MODE_ARG)|' \
+		$(WRITER_LABEL).plist.template > $(WRITER_OUT)
+	plutil -lint $(WRITER_OUT)
+
+install-writer: render-writer
+	-launchctl bootout gui/$(shell id -u) $(WRITER_PLIST) 2>/dev/null
+	launchctl bootstrap gui/$(shell id -u) $(WRITER_PLIST)
+	@echo "Writer installed (WRITE=$(WRITE)). Log: ~/Library/Logs/location-writer.log"
+
+uninstall-writer:
+	-launchctl bootout gui/$(shell id -u) $(WRITER_PLIST)
+	rm -f $(WRITER_PLIST)
