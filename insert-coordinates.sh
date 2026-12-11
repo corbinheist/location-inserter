@@ -15,7 +15,7 @@
 
 # Keep stderr apart from stdout: stdout is the text to paste, and stderr holds
 # status lines, for example the source and age of an old position.
-repo_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_dir="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
 status_file=$(mktemp)
 output=$("$repo_dir/.venv/bin/python3" "$repo_dir/insert_coordinates.py" 2>"$status_file")
 exit_code=$?
