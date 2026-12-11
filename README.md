@@ -1,17 +1,30 @@
 # location-inserter
 
-A macOS utility that inserts your current GPS coordinates and reverse-geocoded place name at the cursor. Designed for use in email drafts (Mimestream, Mail, etc.) via Raycast or an Automator Quick Action.
+A macOS utility that pastes your current GPS coordinates and reverse-geocoded place name at the cursor. A Raycast or Automator hotkey pastes your signature block into any text field.
 
-**Example output:**
+**Example output** (with `identity.toml` configured):
 
 ```
-47.49°N, 121.80°W, 0.00m
-Location: North Bend, United States
+---
+Ada Lovelace
+47.49°N, 121.80°W, 0.00m | North Bend, United States
++1 (555) 555 5555 | ada@example.com
+```
+
+Without `identity.toml`, only the location line is pasted:
+
+```
+47.49°N, 121.80°W, 0.00m | North Bend, United States
 ```
 
 ## How it works
 
-A Swift helper binary (`get_location.swift`) wrapped in a minimal `.app` bundle handles CoreLocation authorization and retrieves GPS coordinates. A Python script (`insert_location.py`) calls the helper, reverse-geocodes the coordinates via Nominatim, and prints the formatted result.
+A Swift helper binary (`get_location.swift`) wrapped in a minimal `.app` bundle handles CoreLocation authorization and retrieves GPS coordinates. A Python script (`insert_location.py`) calls the helper, reverse-geocodes the coordinates via Nominatim, and prints the formatted signature block. The name, phone, and email lines come from `identity.toml` (gitignored):
+
+```sh
+cp identity.toml.example identity.toml
+# Edit identity.toml with your name, phone, and email.
+```
 
 The `.app` bundle is required because macOS only shows the Location Services permission prompt to applications with a proper `Info.plist`.
 

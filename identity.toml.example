@@ -1,0 +1,6 @@
+# Personal identity for the at-cursor signature block. Copy to identity.toml.
+# Without identity.toml, the tool pastes only the location line.
+
+name = "Ada Lovelace"
+phone = "+1 (555) 555 5555"
+email = "ada@example.com"

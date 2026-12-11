@@ -1,77 +1,53 @@
 #!/usr/bin/env python3
-"""Get current GPS location and reverse-geocode it for insertion into emails."""
+"""Get current GPS location and print the signature block for insertion at cursor."""
 
 import os
 import subprocess
 import sys
+import tomllib
+
+from location import format_location_line, get_location, reverse_geocode
+
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+IDENTITY_PATH = os.path.join(REPO_DIR, "identity.toml")
 
 
-def get_location():
-    """Get location from the Swift helper binary. Returns (lat, lon, alt)."""
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    helper = os.path.join(script_dir, "LocationInserter.app", "Contents", "MacOS", "get_location")
-
-    if not os.path.exists(helper):
-        raise RuntimeError(f"Location helper not found: {helper}")
-
-    result = subprocess.run([helper], capture_output=True, text=True, timeout=20)
-
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or "Location helper failed")
-
-    parts = result.stdout.strip().split(",")
-    if len(parts) != 3:
-        raise RuntimeError(f"Unexpected helper output: {result.stdout.strip()}")
-
-    return float(parts[0]), float(parts[1]), float(parts[2])
+def load_identity(path=IDENTITY_PATH):
+    """Read name/phone/email from identity.toml. Returns None when the file is absent."""
+    if not os.path.exists(path):
+        return None
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    missing = [key for key in ("name", "phone", "email") if not data.get(key)]
+    if missing:
+        raise RuntimeError(f"identity.toml missing keys: {', '.join(missing)}")
+    return {"name": data["name"], "phone": data["phone"], "email": data["email"]}
 
 
-def reverse_geocode(lat, lon):
-    """Reverse-geocode coordinates via Nominatim. Returns place name or fallback."""
-    try:
-        from geopy.geocoders import Nominatim
-
-        geolocator = Nominatim(user_agent="location-inserter-macos/1.0")
-        result = geolocator.reverse(f"{lat}, {lon}", language="en")
-        if result and result.raw.get("address"):
-            addr = result.raw["address"]
-            city = (
-                addr.get("city")
-                or addr.get("town")
-                or addr.get("village")
-                or addr.get("hamlet")
-                or addr.get("county")
-            )
-            country = addr.get("country")
-            parts = [p for p in (city, country) if p]
-            if parts:
-                return ", ".join(parts)
-    except Exception:
-        pass
-    return "Geocoding unavailable"
-
-
-def format_coordinate(value, pos_suffix, neg_suffix):
-    """Format a coordinate value with direction suffix."""
-    suffix = pos_suffix if value >= 0 else neg_suffix
-    return f"{abs(value):.2f}{suffix}"
+def format_signature_lines(lat, lon, alt, place, identity):
+    """Return the full signature block, or only the location line when no identity is set."""
+    location_line = format_location_line(lat, lon, alt, place)
+    if identity is None:
+        return [location_line]
+    return [
+        "---",
+        identity["name"],
+        location_line,
+        f"{identity['phone']} | {identity['email']}",
+    ]
 
 
 def main():
     try:
+        identity = load_identity()
         lat, lon, alt = get_location()
     except (RuntimeError, TimeoutError, subprocess.TimeoutExpired) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    lat_str = format_coordinate(lat, "°N", "°S")
-    lon_str = format_coordinate(lon, "°E", "°W")
-    alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
-
     place = reverse_geocode(lat, lon)
-
-    print(f"{lat_str}, {lon_str}, {alt_str}")
-    print(f"Location: {place}")
+    for line in format_signature_lines(lat, lon, alt, place, identity):
+        print(line)
 
 
 if __name__ == "__main__":
