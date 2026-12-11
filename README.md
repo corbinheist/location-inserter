@@ -6,7 +6,7 @@ A macOS and Linux (Wayland) utility that inserts your current GPS coordinates an
 
 ```
 47.49°N, 121.80°W, 0.00m
-Location: North Bend, United States
+North Bend, United States
 ```
 
 ## How it works
@@ -70,7 +70,9 @@ Linux has no CoreLocation, so `insert_location.py` takes the best fix available,
 
 1. **Override** — `LOCATION_INSERTER_LLA="lat,lon[,alt]"`, or that line in `~/.config/location-inserter/override`
 2. **Starlink dish GNSS** — via `grpcurl` to `192.168.100.1:9200` (set `LOCATION_INSERTER_DISH` to change it). Needs *Allow access on local network* enabled in the Starlink app.
-3. **IP geolocation** — `ipinfo.io`, city-level, no altitude (shown as `N/A`). A VPN moves it to the exit node.
+3. **IP geolocation** — `ipinfo.io`, city-level. A VPN moves it to the exit node.
+
+When the fix has no altitude (an IP fix, or an override without one), the altitude is the ground elevation at that point from the Open-Meteo elevation API — for an IP fix, the terrain height at the city centroid. If that lookup fails too, it shows `N/A`.
 
 Requires `uv`, `wtype`, `wl-clipboard` and `libnotify` (all present on Omarchy); `grpcurl` for the dish.
 

@@ -145,7 +145,7 @@ class TestMain:
         insert_location.main()
         captured = capsys.readouterr()
         assert "37.78°N, 122.42°W, 10.50m" in captured.out
-        assert "Location: San Francisco, United States" in captured.out
+        assert captured.out.splitlines()[1] == "San Francisco, United States"
 
     @patch("insert_location.reverse_geocode", return_value="Null Island")
     @patch("insert_location.get_location", return_value=(0.0, 0.0, 0.0))
@@ -234,8 +234,37 @@ class TestLinuxSources:
 
 
 class TestMainNoAltitude:
+    @patch("insert_location.ground_elevation", return_value=134.0)
     @patch("insert_location.reverse_geocode", return_value="North Bend, United States")
     @patch("insert_location.get_location", return_value=(47.49, -121.80, None))
-    def test_altitude_na(self, mock_loc, mock_geo, capsys):
+    def test_ground_elevation_fills_altitude(self, mock_loc, mock_geo, mock_elev, capsys):
+        insert_location.main()
+        assert capsys.readouterr().out == "47.49°N, 121.80°W, 134.00m\nNorth Bend, United States\n"
+        mock_elev.assert_called_once_with(47.49, -121.80)
+
+    @patch("insert_location.ground_elevation", return_value=None)
+    @patch("insert_location.reverse_geocode", return_value="North Bend, United States")
+    @patch("insert_location.get_location", return_value=(47.49, -121.80, None))
+    def test_altitude_na_when_lookup_fails(self, mock_loc, mock_geo, mock_elev, capsys):
         insert_location.main()
         assert "47.49°N, 121.80°W, N/A" in capsys.readouterr().out
+
+    @patch("insert_location.ground_elevation")
+    @patch("insert_location.reverse_geocode", return_value="X")
+    @patch("insert_location.get_location", return_value=(1.0, 2.0, 50.0))
+    def test_measured_altitude_skips_lookup(self, mock_loc, mock_geo, mock_elev, capsys):
+        insert_location.main()
+        mock_elev.assert_not_called()
+
+
+class TestGroundElevation:
+    @patch("insert_location.urllib.request.urlopen")
+    def test_elevation(self, mock_open):
+        resp = MagicMock()
+        resp.__enter__.return_value = io.StringIO('{"elevation": [9.0]}')
+        mock_open.return_value = resp
+        assert insert_location.ground_elevation(59.91, 10.75) == 9.0
+
+    @patch("insert_location.urllib.request.urlopen", side_effect=OSError("offline"))
+    def test_offline(self, mock_open):
+        assert insert_location.ground_elevation(59.91, 10.75) is None

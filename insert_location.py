@@ -16,6 +16,7 @@ STARLINK_DISH = os.environ.get("LOCATION_INSERTER_DISH", "192.168.100.1:9200")
 STARLINK_PROTOSET = os.path.expanduser("~/.cache/starlink-viewer/dish.protoset")
 OVERRIDE_FILE = os.path.expanduser("~/.config/location-inserter/override")
 IP_GEO_URL = "https://ipinfo.io/json"
+ELEVATION_URL = "https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}"
 
 
 def parse_lla(text):
@@ -67,6 +68,18 @@ def location_from_ip():
         raise RuntimeError("IP geolocation returned no position")
     lat, lon, _ = parse_lla(loc)
     return lat, lon, None
+
+
+def ground_elevation(lat, lon):
+    """Terrain height (m above sea level) at the point, or None if unavailable.
+    Used when the fix carries no altitude, e.g. an IP fix at a city centroid."""
+    url = ELEVATION_URL.format(lat=lat, lon=lon)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return float(json.load(resp)["elevation"][0])
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
 
 
 def get_location_linux():
@@ -146,6 +159,9 @@ def main():
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
+    if alt is None:
+        alt = ground_elevation(lat, lon)
+
     lat_str = format_coordinate(lat, "°N", "°S")
     lon_str = format_coordinate(lon, "°E", "°W")
     alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
@@ -153,7 +169,7 @@ def main():
     place = reverse_geocode(lat, lon)
 
     print(f"{lat_str}, {lon_str}, {alt_str}")
-    print(f"Location: {place}")
+    print(place)
 
 
 if __name__ == "__main__":
