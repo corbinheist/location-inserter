@@ -1,23 +1,21 @@
 # GitLab CI for location-inserter.
 #
+# Jobs run on the general-purpose instance runner `ci-general` (VM 117, COR-228).
+# Protected refs run on `ci-general-protected`, other refs on `ci-general`, each
+# with its own cache volume.
+#
 # The Linux runner runs pytest and ruff. The Swift build (`make build`), swiftformat
 # (`make lint`) and the release archive need macOS. Run them locally before a tag
 # until the Mac mini runner joins CI (COR-227).
-#
-# A merge request runs on the `mr` runner lane. `main` runs on the `protected` lane.
 
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      variables:
-        RUNNER_LANE: mr
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      variables:
-        RUNNER_LANE: protected
 
 default:
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-  tags: [linux, x64, nargothrond, $RUNNER_LANE]
+  tags: [general]
 
 variables:
   UV_CACHE_DIR: .uv-cache
