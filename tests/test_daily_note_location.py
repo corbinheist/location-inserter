@@ -363,8 +363,12 @@ class TestMainSafety(TestMain):
         self.note.write_text(self.note.read_text() + "A human edit.\n")
         assert self._main(vault) == 0
         assert "[[Paris FRA]]" in self.note.read_text()
-        log = subprocess.run([*git, "log", "--format=%an"], capture_output=True, text=True)
-        assert "Location Writer" not in log.stdout
+        log = subprocess.run(
+            [*git, "log", "--author=Location Writer", "--name-only", "--format="],
+            capture_output=True,
+            text=True,
+        )
+        assert self.note.name not in log.stdout
 
     def test_other_staged_files_stay_out_of_the_commit(self, run, vault, monkeypatch):
         git = self._git_vault(vault, monkeypatch)
@@ -386,3 +390,115 @@ class TestMainSafety(TestMain):
         )
         assert self._main(vault) == 1
         w.notify.assert_called()
+
+
+class TestLastVisited:
+    def _note(self, value):
+        return f"---\ncoordinates: [1.0, 2.0]\nlast_visited:{value}\nrating:\n---\n# Place\n"
+
+    def test_empty_value_is_set(self):
+        out = w.update_last_visited(self._note(""), "2026-12")
+        assert "\nlast_visited: 2026-12\nrating:" in out
+
+    def test_newer_month_replaces_older(self):
+        out = w.update_last_visited(self._note(" 2025-11"), "2026-12")
+        assert "\nlast_visited: 2026-12\n" in out
+        assert "2025-11" not in out
+
+    def test_older_month_never_moves_back(self):
+        text = self._note(" 2026-12")
+        assert w.update_last_visited(text, "2026-11") == text
+
+    def test_same_month_changes_nothing(self):
+        text = self._note(" 2026-12")
+        assert w.update_last_visited(text, "2026-12") == text
+
+    def test_full_date_counts_as_its_month(self):
+        text = self._note(" 2026-12-03")
+        assert w.update_last_visited(text, "2026-12") == text
+        out = w.update_last_visited(self._note(" 2026-05-22"), "2026-12")
+        assert "\nlast_visited: 2026-12\n" in out
+
+    def test_quoted_value_and_comment(self):
+        out = w.update_last_visited(self._note(' "2025-01" # first trip'), "2026-12")
+        assert "\nlast_visited: 2026-12\n" in out
+
+    def test_missing_key_is_added_at_the_end(self):
+        text = "---\ncoordinates: [1.0, 2.0]\n---\n# Home\n"
+        out = w.update_last_visited(text, "2026-12")
+        assert out == "---\ncoordinates: [1.0, 2.0]\nlast_visited: 2026-12\n---\n# Home\n"
+
+    def test_text_value_is_unsupported(self):
+        with pytest.raises(w.UnsupportedShape):
+            w.update_last_visited(self._note(" last summer"), "2026-12")
+
+    def test_list_value_is_unsupported(self):
+        with pytest.raises(w.UnsupportedShape):
+            w.update_last_visited(self._note("\n  - 2025-01"), "2026-12")
+
+    def test_body_line_is_not_the_key(self):
+        text = "---\ntype: x\n---\nlast_visited: 2000-01\n"
+        out = w.update_last_visited(text, "2026-12")
+        assert out == "---\ntype: x\nlast_visited: 2026-12\n---\nlast_visited: 2000-01\n"
+
+    def test_month_argument_is_checked(self):
+        with pytest.raises(ValueError):
+            w.update_last_visited(self._note(""), "2026-12-01")
+
+
+class TestVisitMonths:
+    def test_newest_month_per_place(self, vault):
+        places, home = w.load_places(vault)
+        samples = [
+            w.Sample(date(2026, 11, 30), *EIFFEL, "phone"),
+            w.Sample(date(2026, 12, 1), *EIFFEL, "garmin"),
+            w.Sample(date(2026, 12, 1), 0.0, 0.0, "phone"),
+        ]
+        visits = w.visit_months(samples, places, home)
+        assert visits == {vault / "atlas" / "Paris FRA.md": "2026-12"}
+
+    def test_home_is_a_visit(self, vault):
+        places, home = w.load_places(vault)
+        visits = w.visit_months([w.Sample(date(2026, 12, 1), *SPACE_NEEDLE, "phone")], places, home)
+        assert visits == {vault / "home" / "Home.md": "2026-12"}
+
+
+class TestMainLastVisited(TestMain):
+    def test_matched_place_gets_this_month(self, run, vault):
+        assert run() == 0
+        month = date.today().strftime("%Y-%m")
+        assert f"\nlast_visited: {month}\n" in (vault / "atlas" / "Paris FRA.md").read_text()
+        assert "\nlast_visited:\n" in (vault / "atlas" / "London GBR.md").read_text()
+
+    def test_dry_run_leaves_places_alone(self, run, vault):
+        before = (vault / "atlas" / "Paris FRA.md").read_text()
+        assert run("--dry-run") == 0
+        assert (vault / "atlas" / "Paris FRA.md").read_text() == before
+
+    def test_home_updates_once_a_month(self, run, vault, tmp_path):
+        stamp = datetime.now().astimezone() - timedelta(minutes=5)
+        self.phone.write_text(
+            f"{stamp.isoformat()}LAT: {SPACE_NEEDLE[0]}LON: {SPACE_NEEDLE[1]}ALT: 5PLACE: Home\n"
+        )
+        home = vault / "home" / "Home.md"
+        assert run() == 0
+        once = home.read_text()
+        assert f"\nlast_visited: {date.today():%Y-%m}\n" in once
+        assert run() == 0
+        assert home.read_text() == once
+
+    def test_commit_names_daily_note_and_place(self, run, vault, monkeypatch):
+        monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+        monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+        git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+        args = ["--vault", str(vault), "--lake", str(vault / "none")]
+        assert w.main([*args, "--phone-log", str(self.phone)]) == 0
+        shown = subprocess.run(
+            [*git, "show", "--name-only", "--format=%s"], capture_output=True, text=True
+        ).stdout
+        assert "last_visited Paris FRA" in shown
+        assert "atlas/Paris FRA.md" in shown
+        assert f"daily-notes/{date.today().isoformat()}.md" in shown
