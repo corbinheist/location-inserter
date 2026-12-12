@@ -14,7 +14,9 @@ workflow:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 default:
-  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  # The full image has make. The CI-general zone blocks port 80, so jobs cannot apt-get
+  # from the default Debian mirrors.
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm
   tags: [general]
 
 variables:
@@ -27,7 +29,6 @@ cache:
 
 test:
   script:
-    - apt-get update -qq && apt-get install -y -qq make >/dev/null
     - make test
 
 ruff:
