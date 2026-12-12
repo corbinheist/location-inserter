@@ -12,3 +12,4 @@ build/
 
 # Personal config — never commit
 identity.toml
+.uv-cache/
