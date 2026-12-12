@@ -33,7 +33,7 @@ The `.app` bundle is required because macOS only shows the Location Services per
 Requires macOS, Xcode command-line tools, and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-git clone https://github.com/corbinheist/location-inserter.git
+git clone https://gitlab.corbin.systems/personal/location-inserter.git
 cd location-inserter
 make install
 ```
@@ -118,3 +118,15 @@ make uninstall-writer
 ```
 
 The log is `~/Library/Logs/location-writer.log`.
+
+## Development
+
+The repository lives at `gitlab.corbin.systems/personal/location-inserter`. GitHub holds a read-only push mirror: do not push to it.
+
+GitLab CI runs `make test` and ruff on Linux. GitLab has no macOS runner yet, so run these on a Mac before you tag a release:
+
+```sh
+make build
+make lint
+make release VERSION=vX.Y.Z && make release-check VERSION=vX.Y.Z
+```

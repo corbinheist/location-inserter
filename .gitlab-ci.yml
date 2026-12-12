@@ -1,0 +1,38 @@
+# GitLab CI for location-inserter.
+#
+# The Linux runner runs pytest and ruff. The Swift build (`make build`), swiftformat
+# (`make lint`) and the release archive need macOS. Run them locally before a tag
+# until the Mac mini runner joins CI (COR-227).
+#
+# A merge request runs on the `mr` runner lane. `main` runs on the `protected` lane.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      variables:
+        RUNNER_LANE: mr
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      variables:
+        RUNNER_LANE: protected
+
+default:
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  tags: [linux, x64, nargothrond, $RUNNER_LANE]
+
+variables:
+  UV_CACHE_DIR: .uv-cache
+  UV_LINK_MODE: copy
+
+cache:
+  key: uv-$CI_JOB_NAME
+  paths: [.uv-cache]
+
+test:
+  script:
+    - apt-get update -qq && apt-get install -y -qq make >/dev/null
+    - make test
+
+ruff:
+  script:
+    - uv run --with ruff ruff check .
+    - uv run --with ruff ruff format --check .
