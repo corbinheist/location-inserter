@@ -13,6 +13,8 @@ Design rules:
 - It changes only daily notes that exist. It never creates one.
 - It edits the frontmatter line by line and never re-serializes YAML.
 - A second run with the same data changes nothing.
+- Each matched atlas note (and the Home note) gets `last_visited: YYYY-MM` for the
+  newest month of a match. The writer never moves `last_visited` back.
 
 Usage:
   daily_note_location.py [--days N] [--dry-run] [--no-commit] [--vault PATH]
@@ -29,7 +31,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -55,6 +57,8 @@ _LIST_NUMBER = re.compile(r"^\s+-\s*(-?[\d.]+)\s*$")
 _LINK = re.compile(r"\[\[([^\]|#]+)")
 _LIST_ITEM = re.compile(r"^(\s*)-(\s|$)")
 _UNSAFE_LINK_CHARS = re.compile(r"[\[\]|#^]")
+# `YYYY-MM`, or a full date that counts as its month.
+_MONTH_VALUE = re.compile(r"^(\d{4}-\d{2})(?:-\d{2})?$")
 
 
 class UnsupportedShape(ValueError):
@@ -66,6 +70,7 @@ class Place:
     name: str
     lat: float
     lon: float
+    path: Path | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -201,6 +206,42 @@ def add_location_links(text: str, links: list[str]) -> str:
     return "\n".join(lines[:key] + ["location:", *item_lines, *new_items] + lines[items_end:])
 
 
+def update_last_visited(text: str, month: str) -> str:
+    """Set `last_visited:` to month (`YYYY-MM`) when it is empty or older.
+
+    The writer never moves the value back. A full date (`YYYY-MM-DD`) counts as its
+    month. A note with no `last_visited:` key gets the key at the end of the
+    frontmatter. Raises UnsupportedShape for CRLF line endings, a list value, or a
+    value that is not a month or a date.
+    """
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise ValueError(f"not a YYYY-MM month: {month}")
+    if "\r\n" in text:
+        raise UnsupportedShape("CRLF line endings")
+    lines = text.split("\n")
+    bounds = frontmatter_bounds(lines)
+    if bounds is None:
+        return text
+    _, end = bounds
+    key = next((i for i in range(1, end) if re.match(r"^last_visited:", lines[i])), None)
+    new_line = f"last_visited: {month}"
+    if key is None:
+        return "\n".join(lines[:end] + [new_line] + lines[end:])
+    if key + 1 < end and _LIST_ITEM.match(lines[key + 1]):
+        raise UnsupportedShape("last_visited: has list items")
+    value = re.sub(r"\s+#.*$", "", lines[key][len("last_visited:") :]).strip()
+    if value.startswith("#"):
+        value = ""
+    value = value.strip("\"'")
+    if value:
+        m = _MONTH_VALUE.match(value)
+        if not m:
+            raise UnsupportedShape(f"last_visited: {value}")
+        if m[1] >= month:
+            return text
+    return "\n".join(lines[:key] + [new_line] + lines[key + 1 :])
+
+
 # ---------------------------------------------------------------------------
 # Places and samples
 # ---------------------------------------------------------------------------
@@ -212,13 +253,13 @@ def load_places(vault: Path) -> tuple[list[Place], Place | None]:
     for path in sorted((vault / "atlas").glob("*.md")):
         coords = read_coordinates(path.read_text(encoding="utf-8", errors="ignore"))
         if coords:
-            places.append(Place(path.stem, *coords))
+            places.append(Place(path.stem, *coords, path=path))
     home = None
     home_path = vault / HOME_NOTE
     if home_path.exists():
         coords = read_coordinates(home_path.read_text(encoding="utf-8", errors="ignore"))
         if coords:
-            home = Place(HOME_LINK, *coords)
+            home = Place(HOME_LINK, *coords, path=home_path)
     return places, home
 
 
@@ -258,16 +299,35 @@ def garmin_samples(lake: Path, first: date, last: date) -> list[Sample]:
     return samples
 
 
-def match(sample: Sample, places: list[Place], home: Place | None) -> str | None:
-    """Return the link for a sample, or None when no place is inside the radius."""
+def match_place(sample: Sample, places: list[Place], home: Place | None) -> Place | None:
+    """Return the place for a sample, or None when no place is inside the radius."""
     if home and haversine_km(sample.lat, sample.lon, home.lat, home.lon) <= MATCH_RADIUS_KM:
-        return home.name
+        return home
     best = None
     for place in places:
         d = haversine_km(sample.lat, sample.lon, place.lat, place.lon)
         if d <= MATCH_RADIUS_KM and (best is None or d < best[0]):
-            best = (d, place.name)
+            best = (d, place)
     return best[1] if best else None
+
+
+def match(sample: Sample, places: list[Place], home: Place | None) -> str | None:
+    """Return the link for a sample, or None when no place is inside the radius."""
+    place = match_place(sample, places, home)
+    return place.name if place else None
+
+
+def visit_months(samples: list[Sample], places: list[Place], home: Place | None) -> dict[Path, str]:
+    """Return {note path: newest YYYY-MM} for the matched places."""
+    visits: dict[Path, str] = {}
+    for sample in samples:
+        place = match_place(sample, places, home)
+        if place is None or place.path is None:
+            continue
+        month = sample.day.strftime("%Y-%m")
+        if visits.get(place.path, "") < month:
+            visits[place.path] = month
+    return visits
 
 
 def unresolved_name(lat: float, lon: float) -> str | None:
@@ -398,6 +458,26 @@ def commit_changes(vault: Path, paths: list[Path], message: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def write_note(
+    note: Path, new_text: str, args: argparse.Namespace, touched: list[Path], to_commit: list[Path]
+) -> bool:
+    """Write the note unless this is a dry run. Return True when the note was written.
+
+    A note with uncommitted edits gets the change but no commit, so the writer
+    never commits a human edit under its own author.
+    """
+    touched.append(note)
+    if args.dry_run:
+        return False
+    clean = args.no_commit or not has_uncommitted_changes(args.vault, note)
+    note.write_text(new_text, encoding="utf-8")
+    if clean:
+        to_commit.append(note)
+    else:
+        log(f"  {note.name}: has uncommitted edits, not committed")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--vault", type=Path, default=DEFAULT_VAULT)
@@ -459,19 +539,21 @@ def main(argv: list[str] | None = None) -> int:
             continue
         added = [link for link in links if f"[[{link}]]" not in text]
         log(f"  {note.name}: add {', '.join(added)}")
-        if args.dry_run:
-            touched.append(note)
+        if write_note(note, new_text, args, touched, to_commit):
+            written.update((key, link) for link in links)
+
+    window = [s for s in samples if days[0] <= s.day <= days[-1]]
+    for path, month in sorted(visit_months(window, places, home).items()):
+        text = path.read_text(encoding="utf-8")
+        try:
+            new_text = update_last_visited(text, month)
+        except UnsupportedShape as e:
+            log(f"  {path.name}: last_visited skipped, {e}")
             continue
-        # A note with uncommitted edits gets the links but no commit, so the
-        # writer never commits a human edit under its own author.
-        clean = args.no_commit or not has_uncommitted_changes(args.vault, note)
-        note.write_text(new_text, encoding="utf-8")
-        written.update((key, link) for link in links)
-        touched.append(note)
-        if clean:
-            to_commit.append(note)
-        else:
-            log(f"  {note.name}: has uncommitted edits, not committed")
+        if new_text == text:
+            continue
+        log(f"  {path.name}: last_visited {month}")
+        write_note(path, new_text, args, touched, to_commit)
 
     if not args.dry_run:
         save_written(WRITTEN_PATH, written)
@@ -483,8 +565,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.no_commit or not to_commit:
         return 0
-    names = ", ".join(p.stem for p in to_commit)
-    message = f"location-writer: daily-note places {names}\n\nAutomated by location-inserter"
+    daily = [p.stem for p in to_commit if p.parent.name == "daily-notes"]
+    visited = [p.stem for p in to_commit if p.parent.name != "daily-notes"]
+    parts = []
+    if daily:
+        parts.append(f"daily-note places {', '.join(daily)}")
+    if visited:
+        parts.append(f"last_visited {', '.join(visited)}")
+    message = f"location-writer: {'; '.join(parts)}\n\nAutomated by location-inserter"
     try:
         if commit_changes(args.vault, to_commit, message):
             log(f"committed {len(to_commit)} note(s)")
