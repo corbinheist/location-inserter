@@ -215,10 +215,11 @@ def format_coordinate(value, pos_suffix, neg_suffix):
 def format_location_line(lat, lon, alt, place):
     """Return the one-line location string for the at-cursor output.
 
+    When alt is None (no valid altitude), the line has no altitude part.
     When place is None (geocoding failed), the line has no place part.
     """
-    lat_str = format_coordinate(lat, "°N", "°S")
-    lon_str = format_coordinate(lon, "°E", "°W")
-    alt_str = f"{alt:.2f}m" if alt is not None else "N/A"
-    line = f"{lat_str}, {lon_str}, {alt_str}"
+    parts = [format_coordinate(lat, "°N", "°S"), format_coordinate(lon, "°E", "°W")]
+    if alt is not None:
+        parts.append(f"{alt:.2f}m")
+    line = ", ".join(parts)
     return f"{line} | {place}" if place else line
