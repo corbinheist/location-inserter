@@ -40,11 +40,15 @@ class TestFormatLocationLine:
 
     def test_none_altitude(self):
         line = location.format_location_line(67.30, 14.44, None, "Bodø, Norway")
-        assert line == "67.30°N, 14.44°E, N/A | Bodø, Norway"
+        assert line == "67.30°N, 14.44°E | Bodø, Norway"
 
     def test_no_place(self):
         line = location.format_location_line(67.30, 14.44, 5.0, None)
         assert line == "67.30°N, 14.44°E, 5.00m"
+
+    def test_no_altitude_and_no_place(self):
+        line = location.format_location_line(67.30, 14.44, None, None)
+        assert line == "67.30°N, 14.44°E"
 
 
 IDENTITY = {"name": "Corbin Heist", "phone": "+1 (555) 555 5555", "email": "c@example.com"}
@@ -408,7 +412,7 @@ class TestMain:
     def test_geocoding_failure_omits_place(self, mock_loc, mock_geo, mock_id, capsys):
         insert_location.main()
         captured = capsys.readouterr()
-        assert captured.out == "48.86°N, 2.29°E, N/A\n"
+        assert captured.out == "48.86°N, 2.29°E\n"
         assert "no place name from geocoding" in captured.err
 
     @patch("insert_location.load_identity", return_value=None)
