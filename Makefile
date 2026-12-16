@@ -8,8 +8,8 @@ SWIFT_FLAGS = -framework CoreLocation
 REPO_DIR := $(shell pwd)
 WRITER_LABEL = com.corbinheist.location-writer
 WRITER_PLIST = $(HOME)/Library/LaunchAgents/$(WRITER_LABEL).plist
-# The writer runs with --dry-run until it is installed with WRITE=1.
-WRITE ?= 0
+# The writer writes and commits. Install with WRITE=0 for a dry run.
+WRITE ?= 1
 MODE_ARG = $(if $(filter 1,$(WRITE)),,<string>--dry-run</string>)
 WRITER_OUT ?= $(WRITER_PLIST)
 

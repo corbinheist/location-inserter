@@ -112,8 +112,8 @@ Three one-time grants are required:
 ### Scheduled run (LaunchAgent)
 
 ```sh
-make install-writer          # daily at 21:30, with --dry-run
-make install-writer WRITE=1  # daily at 21:30, writes and commits
+make install-writer          # daily at 21:30, writes and commits
+make install-writer WRITE=0  # daily at 21:30, with --dry-run
 make uninstall-writer
 ```
 
