@@ -15,6 +15,9 @@ Design rules:
 - A second run with the same data changes nothing.
 - Each matched atlas note (and the Home note) gets `last_visited: YYYY-MM` for the
   newest month of a match. The writer never moves `last_visited` back.
+- When Corbin makes a note from an unresolved link that the writer wrote, the next
+  run fills its empty `coordinates:` with the position behind the link. The note
+  can be in atlas/ or at the vault root. The writer never overwrites a value.
 
 Usage:
   daily_note_location.py [--days N] [--dry-run] [--no-commit] [--vault PATH]
@@ -44,6 +47,8 @@ LOCK_PATH = Path.home() / ".local" / "state" / "location-inserter-writer.lock"
 # Every (day, link) pair the writer added. A pair in this file is never added again,
 # so a link that Corbin removes stays removed.
 WRITTEN_PATH = Path.home() / ".local" / "state" / "location-inserter-written.json"
+# {unresolved link name: [lat, lon]} for the links the writer wrote without a note.
+UNRESOLVED_PATH = Path.home() / ".local" / "state" / "location-inserter-unresolved.json"
 HOME_NOTE = Path("home") / "Home.md"
 HOME_LINK = "Home"
 MATCH_RADIUS_KM = 25.0
@@ -242,6 +247,34 @@ def update_last_visited(text: str, month: str) -> str:
     return "\n".join(lines[:key] + [new_line] + lines[key + 1 :])
 
 
+def fill_coordinates(text: str, lat: float, lon: float) -> str:
+    """Set an empty `coordinates:` to `[lat, lon]`. Never overwrite a value.
+
+    Empty is `coordinates:` with no list items, or `coordinates: []`. A note with
+    no `coordinates:` key is unchanged. Raises UnsupportedShape for CRLF line
+    endings.
+    """
+    if "\r\n" in text:
+        raise UnsupportedShape("CRLF line endings")
+    lines = text.split("\n")
+    bounds = frontmatter_bounds(lines)
+    if bounds is None:
+        return text
+    _, end = bounds
+    key = next((i for i in range(1, end) if re.match(r"^coordinates:", lines[i])), None)
+    if key is None:
+        return text
+    value = re.sub(r"\s+#.*$", "", lines[key][len("coordinates:") :]).strip()
+    if value.startswith("#"):
+        value = ""
+    if value not in ("", "[]"):
+        return text
+    if not value and key + 1 < end and _LIST_ITEM.match(lines[key + 1]):
+        return text
+    new_line = f"coordinates: [{lat:.4f}, {lon:.4f}]"
+    return "\n".join(lines[:key] + [new_line] + lines[key + 1 :])
+
+
 # ---------------------------------------------------------------------------
 # Places and samples
 # ---------------------------------------------------------------------------
@@ -369,13 +402,26 @@ def links_for_day(
     geocode=None,
     pause_s: float = GEOCODE_PAUSE_S,
 ) -> list[str]:
-    """Return the links for one day's samples, in order of first appearance.
+    """Return the links for one day's samples, in order of first appearance."""
+    return resolve_links(samples, places, home, geocode, pause_s)[0]
 
-    geocode defaults to unresolved_name, looked up at call time. Calls to it are
-    at least pause_s apart.
+
+def resolve_links(
+    samples: list[Sample],
+    places: list[Place],
+    home: Place | None,
+    geocode=None,
+    pause_s: float = GEOCODE_PAUSE_S,
+) -> tuple[list[str], dict[str, tuple[float, float]]]:
+    """Return the links for one day's samples, and the position of each geocoded link.
+
+    The links are in order of first appearance. geocode defaults to
+    unresolved_name, looked up at call time. Calls to it are at least pause_s
+    apart.
     """
     geocode = geocode or unresolved_name
     links: list[str] = []
+    positions: dict[str, tuple[float, float]] = {}
     unmatched: list[Sample] = []
     for sample in samples:
         name = match(sample, places, home)
@@ -394,7 +440,8 @@ def links_for_day(
         name = geocode(sample.lat, sample.lon)
         if name and name not in links:
             links.append(name)
-    return links
+            positions[name] = (sample.lat, sample.lon)
+    return links, positions
 
 
 # ---------------------------------------------------------------------------
@@ -427,6 +474,28 @@ def load_written(path: Path) -> set[tuple[str, str]]:
 def save_written(path: Path, written: set[tuple[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(sorted(written), indent=1))
+
+
+def load_unresolved(path: Path) -> dict[str, tuple[float, float]]:
+    try:
+        data = json.loads(path.read_text())
+        return {str(name): (float(pos[0]), float(pos[1])) for name, pos in data.items()}
+    except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
+        return {}
+
+
+def save_unresolved(path: Path, unresolved: dict[str, tuple[float, float]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {name: list(pos) for name, pos in sorted(unresolved.items())}
+    path.write_text(json.dumps(data, indent=1))
+
+
+def find_place_note(vault: Path, name: str) -> Path | None:
+    """Return the note for a link name in atlas/ or at the vault root, or None."""
+    for path in (vault / "atlas" / f"{name}.md", vault / f"{name}.md"):
+        if path.is_file():
+            return path
+    return None
 
 
 def has_uncommitted_changes(vault: Path, note: Path) -> bool:
@@ -511,21 +580,47 @@ def main(argv: list[str] | None = None) -> int:
         notify("Location Writer", f"The phone log has no position for {today}")
 
     samples = phone + garmin_samples(args.lake, days[0], days[-1])
+    touched: list[Path] = []
+    to_commit: list[Path] = []
+
+    # Fill the coordinates of notes made from unresolved links before the places
+    # load, so a filled note matches in this run.
+    unresolved = load_unresolved(UNRESOLVED_PATH)
+    filled_names: set[str] = set()
+    visited_names: set[str] = set()
+    for name, (lat, lon) in sorted(unresolved.items()):
+        path = find_place_note(args.vault, name)
+        if path is None:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if read_coordinates(text) is not None:
+            del unresolved[name]
+            continue
+        try:
+            new_text = fill_coordinates(text, lat, lon)
+        except UnsupportedShape as e:
+            log(f"  {path.name}: coordinates skipped, {e}")
+            continue
+        if new_text == text:
+            log(f"  {path.name}: coordinates not filled, no empty coordinates: key")
+            continue
+        log(f"  {path.name}: coordinates [{lat:.4f}, {lon:.4f}]")
+        filled_names.add(path.stem)
+        if write_note(path, new_text, args, touched, to_commit):
+            del unresolved[name]
+
     places, home = load_places(args.vault)
     log(f"{len(places)} atlas places, home {'set' if home else 'NOT SET'}")
 
     written = load_written(WRITTEN_PATH)
-    touched: list[Path] = []
-    to_commit: list[Path] = []
     for day in days:
         note = args.vault / "daily-notes" / f"{day.isoformat()}.md"
         day_samples = [s for s in samples if s.day == day]
         if not note.exists() or not day_samples:
             continue
         key = day.isoformat()
-        links = [
-            link for link in links_for_day(day_samples, places, home) if (key, link) not in written
-        ]
+        day_links, positions = resolve_links(day_samples, places, home)
+        links = [link for link in day_links if (key, link) not in written]
         if not links:
             continue
         text = note.read_text(encoding="utf-8")
@@ -541,6 +636,9 @@ def main(argv: list[str] | None = None) -> int:
         log(f"  {note.name}: add {', '.join(added)}")
         if write_note(note, new_text, args, touched, to_commit):
             written.update((key, link) for link in links)
+            for link in added:
+                if link in positions and find_place_note(args.vault, link) is None:
+                    unresolved.setdefault(link, positions[link])
 
     window = [s for s in samples if days[0] <= s.day <= days[-1]]
     for path, month in sorted(visit_months(window, places, home).items()):
@@ -553,25 +651,31 @@ def main(argv: list[str] | None = None) -> int:
         if new_text == text:
             continue
         log(f"  {path.name}: last_visited {month}")
+        visited_names.add(path.stem)
         write_note(path, new_text, args, touched, to_commit)
 
     if not args.dry_run:
         save_written(WRITTEN_PATH, written)
+        save_unresolved(UNRESOLVED_PATH, unresolved)
     if not touched:
         log("no changes")
         return 0
     if args.dry_run:
-        log(f"dry run: {len(touched)} note(s) would change")
+        log(f"dry run: {len(set(touched))} note(s) would change")
         return 0
     if args.no_commit or not to_commit:
         return 0
+    to_commit = list(dict.fromkeys(to_commit))
     daily = [p.stem for p in to_commit if p.parent.name == "daily-notes"]
-    visited = [p.stem for p in to_commit if p.parent.name != "daily-notes"]
+    visited = [p.stem for p in to_commit if p.stem in visited_names]
+    filled = [p.stem for p in to_commit if p.stem in filled_names]
     parts = []
     if daily:
         parts.append(f"daily-note places {', '.join(daily)}")
     if visited:
         parts.append(f"last_visited {', '.join(visited)}")
+    if filled:
+        parts.append(f"coordinates {', '.join(filled)}")
     message = f"location-writer: {'; '.join(parts)}\n\nAutomated by location-inserter"
     try:
         if commit_changes(args.vault, to_commit, message):
