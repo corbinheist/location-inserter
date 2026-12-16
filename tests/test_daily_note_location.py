@@ -12,6 +12,7 @@ import daily_note_location as w
 EIFFEL = (48.85837, 2.29448)
 BIG_BEN = (51.50073, -0.12463)
 SPACE_NEEDLE = (47.62042, -122.34936)
+OPERA_HOUSE = (-33.85678, 151.21530)
 
 DAILY = """---
 parent: "[[2026-W50]]"
@@ -38,6 +39,7 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.setattr(w, "LOCK_PATH", tmp_path / "state" / "writer.lock")
     monkeypatch.setattr(w, "ARCHIVE_PATH", tmp_path / "share" / "phone-log.txt")
     monkeypatch.setattr(w, "WRITTEN_PATH", tmp_path / "state" / "written.json")
+    monkeypatch.setattr(w, "UNRESOLVED_PATH", tmp_path / "state" / "unresolved.json")
 
 
 @pytest.fixture
@@ -502,3 +504,177 @@ class TestMainLastVisited(TestMain):
         assert "last_visited Paris FRA" in shown
         assert "atlas/Paris FRA.md" in shown
         assert f"daily-notes/{date.today().isoformat()}.md" in shown
+
+
+def new_place(coords_line):
+    """A note as the place template makes it, with the given coordinates line."""
+    head = "---\naliases:\nparent:\n"
+    tail = "last_visited:\ntags:\n---\n# [[Sydney AUS]]\n"
+    return head + (f"{coords_line}\n" if coords_line is not None else "") + tail
+
+
+class TestFillCoordinates:
+    def test_empty_key_is_filled(self):
+        out = w.fill_coordinates(new_place("coordinates:"), *OPERA_HOUSE)
+        assert "\ncoordinates: [-33.8568, 151.2153]\n" in out
+        assert w.read_coordinates(out) == (-33.8568, 151.2153)
+
+    def test_empty_flow_list_is_filled(self):
+        out = w.fill_coordinates(new_place("coordinates: []"), *OPERA_HOUSE)
+        assert "\ncoordinates: [-33.8568, 151.2153]\n" in out
+
+    def test_comment_after_empty_key(self):
+        out = w.fill_coordinates(new_place("coordinates: # later"), *OPERA_HOUSE)
+        assert "\ncoordinates: [-33.8568, 151.2153]\n" in out
+
+    def test_value_is_never_overwritten(self):
+        text = new_place("coordinates: [1.0, 2.0]")
+        assert w.fill_coordinates(text, *OPERA_HOUSE) == text
+
+    def test_block_list_value_is_never_overwritten(self):
+        text = new_place("coordinates:\n  - 1.0\n  - 2.0")
+        assert w.fill_coordinates(text, *OPERA_HOUSE) == text
+
+    def test_text_value_is_never_overwritten(self):
+        text = new_place("coordinates: somewhere")
+        assert w.fill_coordinates(text, *OPERA_HOUSE) == text
+
+    def test_no_key_is_unchanged(self):
+        text = new_place(None)
+        assert w.fill_coordinates(text, *OPERA_HOUSE) == text
+
+    def test_body_line_is_not_the_key(self):
+        text = "---\naliases:\n---\ncoordinates:\n"
+        assert w.fill_coordinates(text, *OPERA_HOUSE) == text
+
+    def test_crlf_is_unsupported(self):
+        with pytest.raises(w.UnsupportedShape):
+            w.fill_coordinates(new_place("coordinates:").replace("\n", "\r\n"), *OPERA_HOUSE)
+
+
+class TestResolveLinks:
+    def test_positions_only_for_geocoded_links(self):
+        places = [w.Place("Paris FRA", *EIFFEL)]
+        samples = [
+            w.Sample(date(2026, 1, 1), *EIFFEL, "phone"),
+            w.Sample(date(2026, 1, 1), *OPERA_HOUSE, "phone"),
+        ]
+        links, positions = w.resolve_links(
+            samples, places, None, geocode=lambda *_: "Sydney AUS", pause_s=0
+        )
+        assert links == ["Paris FRA", "Sydney AUS"]
+        assert positions == {"Sydney AUS": OPERA_HOUSE}
+
+
+class TestUnresolvedState:
+    def test_round_trip(self, tmp_path):
+        path = tmp_path / "u.json"
+        w.save_unresolved(path, {"Sydney AUS": OPERA_HOUSE})
+        assert w.load_unresolved(path) == {"Sydney AUS": OPERA_HOUSE}
+
+    @pytest.mark.parametrize("content", ["not json", "[1, 2]", '{"A": [1]}', '{"A": "x"}'])
+    def test_bad_file_gives_empty(self, tmp_path, content):
+        path = tmp_path / "u.json"
+        path.write_text(content)
+        assert w.load_unresolved(path) == {}
+
+    def test_missing_file_gives_empty(self, tmp_path):
+        assert w.load_unresolved(tmp_path / "none.json") == {}
+
+
+class TestMainFillCoordinates(TestMain):
+    @pytest.fixture
+    def sydney(self, run, monkeypatch):
+        """A phone-log line at the Opera House, which geocodes to `Sydney AUS`."""
+        monkeypatch.setattr(w, "unresolved_name", lambda *_: "Sydney AUS")
+        stamp = datetime.now().astimezone() - timedelta(minutes=5)
+        self.phone.write_text(
+            f"{stamp.isoformat()}LAT: {OPERA_HOUSE[0]}LON: {OPERA_HOUSE[1]}ALT: 5PLACE: Sydney\n"
+        )
+        return run
+
+    def test_new_note_gets_the_position(self, sydney, vault):
+        assert sydney() == 0
+        assert '  - "[[Sydney AUS]]"' in self.note.read_text()
+        assert w.load_unresolved(w.UNRESOLVED_PATH) == {"Sydney AUS": OPERA_HOUSE}
+
+        note = vault / "Sydney AUS.md"
+        note.write_text(new_place("coordinates: []"))
+        assert sydney() == 0
+        assert "\ncoordinates: [-33.8568, 151.2153]\n" in note.read_text()
+        assert w.load_unresolved(w.UNRESOLVED_PATH) == {}
+
+        once = note.read_text()
+        assert sydney() == 0
+        assert note.read_text() == once
+
+    def test_note_moved_into_atlas_is_filled(self, sydney, vault):
+        assert sydney() == 0
+        note = vault / "atlas" / "Sydney AUS.md"
+        note.write_text(new_place("coordinates:"))
+        assert sydney() == 0
+        assert w.read_coordinates(note.read_text()) == (-33.8568, 151.2153)
+
+    def test_filled_note_matches_in_the_same_run(self, sydney, vault):
+        assert sydney() == 0
+        note = vault / "atlas" / "Sydney AUS.md"
+        note.write_text(new_place("coordinates:"))
+        assert sydney() == 0
+        assert f"\nlast_visited: {date.today():%Y-%m}\n" in note.read_text()
+
+    def test_value_set_by_hand_is_kept(self, sydney, vault):
+        assert sydney() == 0
+        note = vault / "Sydney AUS.md"
+        note.write_text(new_place("coordinates: [-33.87, 151.21]"))
+        assert sydney() == 0
+        assert "\ncoordinates: [-33.87, 151.21]\n" in note.read_text()
+        assert w.load_unresolved(w.UNRESOLVED_PATH) == {}
+
+    def test_note_without_the_key_is_kept_pending(self, sydney, vault):
+        assert sydney() == 0
+        note = vault / "Sydney AUS.md"
+        note.write_text(new_place(None))
+        assert sydney() == 0
+        assert note.read_text() == new_place(None)
+        assert "Sydney AUS" in w.load_unresolved(w.UNRESOLVED_PATH)
+
+    def test_dry_run_neither_records_nor_fills(self, sydney, vault):
+        assert sydney("--dry-run") == 0
+        assert not w.UNRESOLVED_PATH.exists()
+        assert sydney() == 0
+        note = vault / "Sydney AUS.md"
+        note.write_text(new_place("coordinates: []"))
+        assert sydney("--dry-run") == 0
+        assert note.read_text() == new_place("coordinates: []")
+        assert "Sydney AUS" in w.load_unresolved(w.UNRESOLVED_PATH)
+
+    def test_link_to_an_existing_note_is_not_recorded(self, sydney, vault):
+        (vault / "Sydney AUS.md").write_text(new_place("coordinates:"))
+        assert sydney() == 0
+        assert w.load_unresolved(w.UNRESOLVED_PATH) == {}
+        assert (vault / "Sydney AUS.md").read_text() == new_place("coordinates:")
+
+    def test_country_hub_with_empty_coordinates_is_untouched(self, sydney, vault):
+        assert sydney() == 0
+        hub = vault / "atlas" / "France.md"
+        before = hub.read_text()
+        (vault / "Sydney AUS.md").write_text(new_place("coordinates:"))
+        assert sydney() == 0
+        assert hub.read_text() == before
+
+    def test_commit_names_the_filled_note(self, sydney, vault, monkeypatch):
+        assert sydney() == 0
+        monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+        monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+        git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        (vault / "Sydney AUS.md").write_text(new_place("coordinates: []"))
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+        args = ["--vault", str(vault), "--lake", str(vault / "none")]
+        assert w.main([*args, "--phone-log", str(self.phone)]) == 0
+        shown = subprocess.run(
+            [*git, "show", "--name-only", "--format=%s"], capture_output=True, text=True
+        ).stdout
+        assert "coordinates Sydney AUS" in shown
+        assert "Sydney AUS.md" in shown
