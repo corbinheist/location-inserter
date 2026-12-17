@@ -552,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vault", type=Path, default=DEFAULT_VAULT)
     ap.add_argument("--lake", type=Path, default=DEFAULT_LAKE)
     ap.add_argument("--phone-log", type=Path, default=Path(PHONE_LOG_PATH))
-    ap.add_argument("--days", type=int, default=3, help="days ending today (default 3)")
+    ap.add_argument("--days", type=int, default=7, help="days ending today (default 7)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-commit", action="store_true")
     args = ap.parse_args(argv)

@@ -106,7 +106,7 @@ Three one-time grants are required:
 
 ```sh
 .venv/bin/python3 daily_note_location.py --dry-run --days 7   # show the changes only
-.venv/bin/python3 daily_note_location.py                       # write and commit (last 3 days)
+.venv/bin/python3 daily_note_location.py                       # write and commit (last 7 days)
 ```
 
 ### Scheduled run (LaunchAgent)
