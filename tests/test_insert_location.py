@@ -461,6 +461,8 @@ class TestParseFlightNumber:
             ("Flight to Reykjavík (FI 319)", "FI319"),
             ("Flight to London (BA48)", "BA48"),
             ("Flight AS1042 to SFO", "AS1042"),
+            ("Flight at 10:30 AS1042", "AS1042"),
+            ("fly to Seattle at 10:30 FI 681", "FI681"),
             ("FI681 KEF-SEA", "FI681"),
             ("SK 4681 OSL -> ARN", "SK4681"),
             ("U2 8321 LGW-OSL", "U28321"),
@@ -523,6 +525,20 @@ class TestFetchElevation:
                 )
                 is None
             )
+
+    @pytest.mark.parametrize(
+        "bad_url",
+        [
+            "file:///etc/passwd",
+            "not-a-url",
+            "https:///no-host",
+            "https://[::1/bad",
+        ],
+    )
+    def test_invalid_or_disallowed_url_returns_none(self, bad_url):
+        with patch("location.urllib.request.urlopen") as mock_open:
+            assert location.fetch_elevation(47.49, -121.8, bad_url) is None
+        mock_open.assert_not_called()
 
     @patch("location.subprocess.run")
     @patch("location.os.path.exists", return_value=True)
@@ -617,6 +633,47 @@ class TestFetchFr24FlightPosition:
         assert pos is not None
         assert pos.flight_level is None
         assert pos.alt == pytest.approx(4500 * 0.3048)
+
+    @pytest.mark.parametrize(
+        "item_timestamp_json",
+        [
+            "",
+            ',"timestamp":"invalid"',
+            ',"timestamp":""',
+            ',"timestamp":12345',
+            ',"timestamp":null',
+        ],
+    )
+    def test_missing_or_invalid_timestamp_is_skipped(self, item_timestamp_json):
+        now = datetime(2026, 12, 18, 20, 0, 0, tzinfo=UTC)
+        payload = (
+            '{"data":[{"flight":"FI681","lat":62.14,"lon":-48.22,"alt":35000'
+            f"{item_timestamp_json}"
+            "}]}"
+        ).encode()
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = payload
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("location.urllib.request.urlopen", return_value=mock_resp):
+            assert location.fetch_fr24_flight_position("FI681", "tok", now=now) is None
+
+    def test_bad_timestamp_item_skipped_for_valid_second_item(self):
+        now = datetime(2026, 12, 18, 20, 0, 0, tzinfo=UTC)
+        payload = (
+            b'{"data":['
+            b'{"flight":"FI681","lat":60.0,"lon":-40.0,"alt":35000,"timestamp":12345},'
+            b'{"flight":"FI681","lat":62.14,"lon":-48.22,"alt":37000,'
+            b'"orig_iata":"KEF","dest_iata":"SEA","timestamp":"2026-12-18T19:59:30Z"}'
+            b"]}"
+        )
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = payload
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("location.urllib.request.urlopen", return_value=mock_resp):
+            pos = location.fetch_fr24_flight_position("FI681", "tok", now=now)
+        assert pos is not None
+        assert pos.lat == pytest.approx(62.14)
+        assert pos.flight_level == 370
 
 
 class TestInflightPriority:

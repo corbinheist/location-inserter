@@ -250,7 +250,45 @@ def build_shortcut_dict(
     t_empty, u_empty = _text([""])
     actions.extend([t_empty, _set_var("location_line", u_empty, "Text")])
 
-    # 1. Check Calendar for active flight events today (not all-day)
+    # 1. Check Calendar for non-all-day events overlapping [now - 45 min, now + 45 min]
+    u_now = _uid()
+    actions.append(_action("is.workflow.actions.date", {"UUID": u_now}))
+    u_win_start = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.adjustdate",
+            {
+                "UUID": u_win_start,
+                "WFAdjustOperation": "Subtract",
+                "WFDate": {
+                    "Value": _out_var(u_now, "Date"),
+                    "WFSerializationType": "WFTextTokenAttachment",
+                },
+                "WFDuration": {
+                    "Value": {"Magnitude": "45", "Unit": "min"},
+                    "WFSerializationType": "WFQuantityFieldValue",
+                },
+            },
+        )
+    )
+    u_win_end = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.adjustdate",
+            {
+                "UUID": u_win_end,
+                "WFAdjustOperation": "Add",
+                "WFDate": {
+                    "Value": _out_var(u_now, "Date"),
+                    "WFSerializationType": "WFTextTokenAttachment",
+                },
+                "WFDuration": {
+                    "Value": {"Magnitude": "45", "Unit": "min"},
+                    "WFSerializationType": "WFQuantityFieldValue",
+                },
+            },
+        )
+    )
     u_events = _uid()
     actions.append(
         _action(
@@ -262,10 +300,26 @@ def build_shortcut_dict(
                         "WFActionParameterFilterPrefix": 1,  # All of the following
                         "WFActionParameterFilterTemplates": [
                             {
-                                "Operator": 1002,  # is today
+                                "Operator": 0,  # is before
                                 "Property": "Start Date",
                                 "Removable": True,
-                                "Values": {},
+                                "Values": {
+                                    "Date": {
+                                        "Value": _out_var(u_win_end, "Adjusted Date"),
+                                        "WFSerializationType": "WFTextTokenAttachment",
+                                    }
+                                },
+                            },
+                            {
+                                "Operator": 2,  # is after
+                                "Property": "End Date",
+                                "Removable": True,
+                                "Values": {
+                                    "Date": {
+                                        "Value": _out_var(u_win_start, "Adjusted Date"),
+                                        "WFSerializationType": "WFTextTokenAttachment",
+                                    }
+                                },
                             },
                             {
                                 "Operator": 4,  # is false
@@ -495,7 +549,7 @@ def build_shortcut_dict(
     actions.extend(_format_coord_actions("f_lat_raw", "°N", "°S", "f_lat"))
     actions.extend(_format_coord_actions("f_lon_raw", "°E", "°W", "f_lon"))
 
-    # alt_m = round(alt_ft * 0.3048)
+    # alt_m_raw = alt_ft * 0.3048
     u_alt_m_raw = _uid()
     actions.append(
         _action(
@@ -508,6 +562,26 @@ def build_shortcut_dict(
                 },
                 "WFMathOperand": 0.3048,
                 "WFMathOperation": "×",
+            },
+        )
+    )
+    # Match location.py: include zero-padded FL### only at or above 10,000 ft.
+    grp_fl = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {
+                "GroupingIdentifier": grp_fl,
+                "WFControlFlowMode": 0,
+                "WFCondition": 3,  # is greater than or equal to
+                "WFInput": {
+                    "Type": "Variable",
+                    "Variable": {
+                        "Value": _var("fr24_alt_ft"),
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+                "WFNumberValue": "10000",
             },
         )
     )
@@ -526,7 +600,7 @@ def build_shortcut_dict(
             },
         )
     )
-    # fl = round(alt_ft / 100)
+    # fl = round(alt_ft / 100), zero-padded to at least 3 digits
     u_fl_raw = _uid()
     actions.append(
         _action(
@@ -557,21 +631,128 @@ def build_shortcut_dict(
             },
         )
     )
+    t_fl_pre, u_fl_pre = _text(["00", _out_var(u_fl, "Rounded Number")])
+    actions.append(t_fl_pre)
+    u_fl_pad = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.text.replace",
+            {
+                "UUID": u_fl_pad,
+                "WFInput": _text_token([_out_var(u_fl_pre, "Text")]),
+                "WFReplaceTextFind": r"^0*(\d{3,})$",
+                "WFReplaceTextRegularExpression": True,
+                "WFReplaceTextReplace": "$1",
+            },
+        )
+    )
+    t_alt_fl, u_alt_fl = _text(
+        [
+            _out_var(u_alt_m, "Rounded Number"),
+            "m (FL",
+            _out_var(u_fl_pad, "Updated Text"),
+            ")",
+        ]
+    )
+    actions.append(t_alt_fl)
+    actions.append(_set_var("f_alt_str", u_alt_fl, "Text"))
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {"GroupingIdentifier": grp_fl, "WFControlFlowMode": 1},
+        )
+    )
+    u_alt_m_2dp = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.format.number",
+            {
+                "UUID": u_alt_m_2dp,
+                "WFNumber": {
+                    "Value": _out_var(u_alt_m_raw, "Calculation Result"),
+                    "WFSerializationType": "WFTextTokenAttachment",
+                },
+                "WFNumberFormatDecimalPlaces": 2,
+            },
+        )
+    )
+    t_alt_plain, u_alt_plain = _text([_out_var(u_alt_m_2dp, "Formatted Number"), "m"])
+    actions.append(t_alt_plain)
+    actions.append(_set_var("f_alt_str", u_alt_plain, "Text"))
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {"GroupingIdentifier": grp_fl, "WFControlFlowMode": 2},
+        )
+    )
+
+    # Match location.py/insert_location.py: append ORIG-DEST only when both exist.
+    t_label_default, u_label_default = _text([_var("flight_no")])
+    actions.append(t_label_default)
+    actions.append(_set_var("f_label", u_label_default, "Text"))
+    grp_orig = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {
+                "GroupingIdentifier": grp_orig,
+                "WFControlFlowMode": 0,
+                "WFCondition": 100,  # has any value
+                "WFInput": {
+                    "Type": "Variable",
+                    "Variable": {
+                        "Value": _var("f_orig"),
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+        )
+    )
+    grp_dest = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {
+                "GroupingIdentifier": grp_dest,
+                "WFControlFlowMode": 0,
+                "WFCondition": 100,  # has any value
+                "WFInput": {
+                    "Type": "Variable",
+                    "Variable": {
+                        "Value": _var("f_dest"),
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+        )
+    )
+    t_label_route, u_label_route = _text(
+        [_var("flight_no"), " ", _var("f_orig"), "-", _var("f_dest")]
+    )
+    actions.append(t_label_route)
+    actions.append(_set_var("f_label", u_label_route, "Text"))
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {"GroupingIdentifier": grp_dest, "WFControlFlowMode": 2},
+        )
+    )
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {"GroupingIdentifier": grp_orig, "WFControlFlowMode": 2},
+        )
+    )
+
     t_flight_line, u_flight_line = _text(
         [
             _var("f_lat"),
             ", ",
             _var("f_lon"),
             ", ",
-            _out_var(u_alt_m, "Rounded Number"),
-            "m (FL",
-            _out_var(u_fl, "Rounded Number"),
-            ") | ",
-            _var("flight_no"),
-            " ",
-            _var("f_orig"),
-            "-",
-            _var("f_dest"),
+            _var("f_alt_str"),
+            " | ",
+            _var("f_label"),
         ]
     )
     actions.append(t_flight_line)
@@ -652,7 +833,7 @@ def build_shortcut_dict(
     actions.extend(_format_coord_actions("g_lat_raw", "°N", "°S", "g_lat"))
     actions.extend(_format_coord_actions("g_lon_raw", "°E", "°W", "g_lon"))
 
-    # If g_alt_raw has no value, query JAXA DSM endpoint
+    # If g_alt_raw has no value and cfg_elevation_url has a value, query JAXA DSM endpoint
     grp_dsm = _uid()
     actions.append(
         _action(
@@ -665,6 +846,24 @@ def build_shortcut_dict(
                     "Type": "Variable",
                     "Variable": {
                         "Value": _var("g_alt_raw"),
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+        )
+    )
+    grp_dsm_url = _uid()
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {
+                "GroupingIdentifier": grp_dsm_url,
+                "WFControlFlowMode": 0,
+                "WFCondition": 100,  # has any value
+                "WFInput": {
+                    "Type": "Variable",
+                    "Variable": {
+                        "Value": _var("cfg_elevation_url"),
                         "WFSerializationType": "WFTextTokenAttachment",
                     },
                 },
@@ -705,6 +904,12 @@ def build_shortcut_dict(
         )
     )
     actions.append(_set_var("g_alt_raw", u_dsm_val, "Dictionary Value"))
+    actions.append(
+        _action(
+            "is.workflow.actions.conditional",
+            {"GroupingIdentifier": grp_dsm_url, "WFControlFlowMode": 2},
+        )
+    )
     actions.append(
         _action(
             "is.workflow.actions.conditional",

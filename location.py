@@ -39,8 +39,7 @@ USER_AGENT = "location-inserter/1.0"
 # - "FI681 KEF-SEA"
 _PAREN_FLIGHT_RE = re.compile(r"\(\s*([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\s*\)")
 _KEYWORD_FLIGHT_RE = re.compile(
-    r"\b(?:flight|fly)\b.*?\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\b",
-    re.IGNORECASE,
+    r"(?i:\b(?:flight|fly)\b).*?\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\b"
 )
 _ROUTE_FLIGHT_RE = re.compile(
     r"\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\b(?=.*\b[A-Z]{3}\s*(?:->|[-–—>→])\s*[A-Z]{3}\b)"
@@ -94,10 +93,7 @@ def parse_flight_number(title: str) -> str | None:
             return f"{match.group(1).upper()}{match.group(2)}"
     kw_match = _KEYWORD_FLIGHT_RE.search(title)
     if kw_match:
-        prefix = kw_match.group(1)
-        # Keep the airline code uppercase so normal words like "to 2026" do not match.
-        if prefix == prefix.upper():
-            return f"{prefix}{kw_match.group(2)}"
+        return f"{kw_match.group(1)}{kw_match.group(2)}"
     return None
 
 
@@ -176,14 +172,17 @@ def read_fr24_token(
     return token or None
 
 
-def _parse_iso_utc(value: str | None) -> datetime:
-    if not value:
-        return datetime.now(UTC)
+def _parse_iso_utc(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
     try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
         return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
     except ValueError:
-        return datetime.now(UTC)
+        return None
 
 
 def fetch_fr24_flight_position(
@@ -228,7 +227,7 @@ def fetch_fr24_flight_position(
         if alt_ft <= 0:
             continue
         fix_time = _parse_iso_utc(item.get("timestamp"))
-        if ref_now - fix_time > ADSB_MAX_AGE:
+        if fix_time is None or ref_now - fix_time > ADSB_MAX_AGE:
             continue
 
         alt_m = alt_ft * FEET_TO_METERS
@@ -284,16 +283,19 @@ def fetch_elevation(
     """Query a DSM point elevation endpoint and return elevation_msl_m, or None on error."""
     if not elevation_url:
         return None
-    query = urllib.parse.urlencode({"lat": f"{lat:.6f}", "lon": f"{lon:.6f}"})
-    sep = "&" if "?" in elevation_url else "?"
-    req = urllib.request.Request(
-        f"{elevation_url}{sep}{query}",
-        headers={
-            "Accept": "application/json",
-            "User-Agent": USER_AGENT,
-        },
-    )
     try:
+        parsed = urllib.parse.urlsplit(elevation_url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return None
+        query = urllib.parse.urlencode({"lat": f"{lat:.6f}", "lon": f"{lon:.6f}"})
+        sep = "&" if "?" in elevation_url else "?"
+        req = urllib.request.Request(
+            f"{elevation_url}{sep}{query}",
+            headers={
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
