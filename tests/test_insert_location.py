@@ -421,3 +421,249 @@ class TestMain:
         with pytest.raises(SystemExit) as exc_info:
             insert_location.main()
         assert exc_info.value.code == 1
+
+    @patch("insert_location.load_config", return_value=location.LocationConfig())
+    @patch("insert_location.load_identity", return_value=IDENTITY)
+    @patch("insert_location.reverse_geocode")
+    @patch(
+        "insert_location.get_location",
+        return_value=location.Position(
+            62.14,
+            -48.22,
+            11277.6,
+            "adsb",
+            datetime.now(UTC),
+            None,
+            flight="FI681",
+            route="KEF-SEA",
+            flight_level=370,
+        ),
+    )
+    def test_inflight_skips_geocoding_and_formats_fl(
+        self, mock_loc, mock_geo, mock_id, mock_cfg, capsys
+    ):
+        insert_location.main()
+        mock_geo.assert_not_called()
+        captured = capsys.readouterr()
+        assert captured.out == (
+            "---\n"
+            "Corbin Heist\n"
+            "62.14°N, 48.22°W, 11278m (FL370) | FI681 KEF-SEA\n"
+            "+1 (555) 555 5555 | c@example.com\n"
+        )
+
+
+class TestParseFlightNumber:
+    @pytest.mark.parametrize(
+        ("title", "expected"),
+        [
+            ("Flight to Seattle (FI 681)", "FI681"),
+            ("Flight to Reykjavík (FI 319)", "FI319"),
+            ("Flight to London (BA48)", "BA48"),
+            ("Flight AS1042 to SFO", "AS1042"),
+            ("FI681 KEF-SEA", "FI681"),
+            ("SK 4681 OSL -> ARN", "SK4681"),
+            ("U2 8321 LGW-OSL", "U28321"),
+        ],
+    )
+    def test_matches_valid_flight_titles(self, title, expected):
+        assert location.parse_flight_number(title) == expected
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "",
+            "Q4 2026 Planning",
+            "VM 114 Upgrade",
+            "Meet in Room B204",
+            "1:1 with Corbin",
+            "Flight planning notes to 2026",
+            "Review FI specs",
+        ],
+    )
+    def test_rejects_non_flight_titles(self, title):
+        assert location.parse_flight_number(title) is None
+
+
+class TestFormatLocationLineFlightLevel:
+    def test_flight_level_rounds_meters_and_pads_fl(self):
+        line = location.format_location_line(
+            62.14, -48.22, 11277.6, "FI681 KEF-SEA", flight_level=370
+        )
+        assert line == "62.14°N, 48.22°W, 11278m (FL370) | FI681 KEF-SEA"
+
+    def test_flight_level_three_digit_padding(self):
+        line = location.format_location_line(
+            47.45, -122.31, 3048.0, "AS123 SEA-SFO", flight_level=100
+        )
+        assert line == "47.45°N, 122.31°W, 3048m (FL100) | AS123 SEA-SFO"
+
+
+class TestFetchElevation:
+    def test_returns_elevation_msl_m(self):
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = (
+            b'{"lat":47.49,"lon":-121.8,"elevation_msl_m":150.75,"has_land_tile":true}'
+        )
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("location.urllib.request.urlopen", return_value=mock_resp) as mock_open:
+            elev = location.fetch_elevation(
+                47.49, -121.8, "https://elevation.example.com/world/elevation"
+            )
+        assert elev == pytest.approx(150.75)
+        req = mock_open.call_args.args[0]
+        assert "lat=47.490000" in req.full_url
+        assert "lon=-121.800000" in req.full_url
+
+    def test_network_error_returns_none(self):
+        with patch("location.urllib.request.urlopen", side_effect=OSError("unreachable")):
+            assert (
+                location.fetch_elevation(
+                    47.49, -121.8, "https://elevation.example.com/world/elevation"
+                )
+                is None
+            )
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_ground_fix_without_altitude_uses_dsm_fallback(self, mock_exists, mock_run):
+        mock_run.return_value = MagicMock(
+            returncode=0, stdout=helper_line(lat=47.49, lon=-121.8, alt=""), stderr=""
+        )
+        cfg = location.LocationConfig(
+            elevation_url="https://elevation.example.com/world/elevation",
+            enable_flight_lookup=False,
+        )
+        with patch("location.fetch_elevation", return_value=150.75) as mock_elev:
+            pos = location.get_location(config=cfg)
+        assert pos.alt == pytest.approx(150.75)
+        mock_elev.assert_called_once_with(
+            47.49, -121.8, "https://elevation.example.com/world/elevation"
+        )
+
+    @patch("location.subprocess.run")
+    @patch("location.os.path.exists", return_value=True)
+    def test_ground_fix_with_altitude_skips_dsm_fallback(self, mock_exists, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout=helper_line(alt="42.0"), stderr="")
+        cfg = location.LocationConfig(
+            elevation_url="https://elevation.example.com/world/elevation",
+            enable_flight_lookup=False,
+        )
+        with patch("location.fetch_elevation") as mock_elev:
+            pos = location.get_location(config=cfg)
+        assert pos.alt == pytest.approx(42.0)
+        mock_elev.assert_not_called()
+
+
+class TestFetchFr24FlightPosition:
+    def test_airborne_flight_returns_adsb_position_with_fl(self):
+        now = datetime(2026, 12, 18, 20, 0, 0, tzinfo=UTC)
+        payload = (
+            b'{"data":[{"flight":"FI681","lat":62.14,"lon":-48.22,"alt":37000,'
+            b'"orig_iata":"KEF","dest_iata":"SEA","timestamp":"2026-12-18T19:59:30Z"}]}'
+        )
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = payload
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("location.urllib.request.urlopen", return_value=mock_resp) as mock_open:
+            pos = location.fetch_fr24_flight_position("FI681", "tok", now=now)
+        assert pos is not None
+        assert pos.source == "adsb"
+        assert pos.lat == pytest.approx(62.14)
+        assert pos.lon == pytest.approx(-48.22)
+        assert pos.alt == pytest.approx(37000 * 0.3048)
+        assert pos.flight == "FI681"
+        assert pos.route == "KEF-SEA"
+        assert pos.flight_level == 370
+        req = mock_open.call_args.args[0]
+        assert req.headers["Accept-version"] == "v1"
+        assert req.headers["Authorization"] == "Bearer tok"
+
+    def test_on_ground_flight_is_ignored(self):
+        now = datetime(2026, 12, 18, 20, 0, 0, tzinfo=UTC)
+        payload = (
+            b'{"data":[{"flight":"FI681","lat":63.98,"lon":-22.62,"alt":0,'
+            b'"timestamp":"2026-12-18T19:59:30Z"}]}'
+        )
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = payload
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("location.urllib.request.urlopen", return_value=mock_resp):
+            assert location.fetch_fr24_flight_position("FI681", "tok", now=now) is None
+
+    def test_stale_adsb_fix_is_ignored(self):
+        now = datetime(2026, 12, 18, 20, 0, 0, tzinfo=UTC)
+        payload = (
+            b'{"data":[{"flight":"FI681","lat":62.14,"lon":-48.22,"alt":35000,'
+            b'"timestamp":"2026-12-18T19:00:00Z"}]}'
+        )
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = payload
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("location.urllib.request.urlopen", return_value=mock_resp):
+            assert location.fetch_fr24_flight_position("FI681", "tok", now=now) is None
+
+    def test_below_fl_threshold_omits_flight_level(self):
+        now = datetime(2026, 12, 18, 20, 0, 0, tzinfo=UTC)
+        payload = (
+            b'{"data":[{"flight":"FI681","lat":47.45,"lon":-122.31,"alt":4500,'
+            b'"timestamp":"2026-12-18T19:59:30Z"}]}'
+        )
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = payload
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("location.urllib.request.urlopen", return_value=mock_resp):
+            pos = location.fetch_fr24_flight_position("FI681", "tok", now=now)
+        assert pos is not None
+        assert pos.flight_level is None
+        assert pos.alt == pytest.approx(4500 * 0.3048)
+
+
+class TestInflightPriority:
+    def test_get_location_prefers_active_adsb_over_mac_helper(self, capsys):
+        adsb_pos = location.Position(
+            62.14,
+            -48.22,
+            11277.6,
+            "adsb",
+            datetime.now(UTC),
+            None,
+            flight="FI681",
+            route="KEF-SEA",
+            flight_level=370,
+        )
+        cfg = location.LocationConfig(enable_flight_lookup=True)
+        with (
+            patch("location.get_inflight_position", return_value=adsb_pos),
+            patch("location._get_helper_location") as mock_mac,
+        ):
+            pos = location.get_location(config=cfg)
+        assert pos == adsb_pos
+        mock_mac.assert_not_called()
+
+    def test_no_calendar_flights_makes_zero_fr24_calls(self):
+        cfg = location.LocationConfig(enable_flight_lookup=True)
+        with (
+            patch("location.get_active_calendar_flights", return_value=[]),
+            patch("location.read_fr24_token") as mock_tok,
+            patch("location.fetch_fr24_flight_position") as mock_fr24,
+        ):
+            assert location.get_inflight_position(cfg) is None
+        mock_tok.assert_not_called()
+        mock_fr24.assert_not_called()
+
+
+class TestLoadConfig:
+    def test_reads_optional_fields(self, tmp_path):
+        path = tmp_path / "identity.toml"
+        path.write_text(
+            'name = "Ada"\nphone = "1"\nemail = "a@b.c"\n'
+            'elevation_url = "https://elevation.example.com/world/elevation"\n'
+            'flight_calendars = ["Personal", "Travel"]\n'
+            "flight_window_buffer_minutes = 60\n"
+        )
+        cfg = insert_location.load_config(str(path))
+        assert cfg.elevation_url == "https://elevation.example.com/world/elevation"
+        assert cfg.flight_calendars == ("Personal", "Travel")
+        assert cfg.flight_window_buffer_minutes == 60
+        assert cfg.enable_flight_lookup is True

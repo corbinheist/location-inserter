@@ -1,6 +1,20 @@
-# Personal identity for the at-cursor signature block. Copy to identity.toml.
-# Without identity.toml, the tool pastes only the location line.
+# Personal identity and optional lookup settings for the at-cursor signature block.
+# Copy to identity.toml (gitignored). Without identity.toml, the tool pastes only
+# the location line.
 
 name = "Ada Lovelace"
 phone = "+1 (555) 555 5555"
 email = "ada@example.com"
+
+# Optional: DSM point-elevation endpoint queried when macOS reports no altitude.
+# Expected JSON response: {"elevation_msl_m": 150.75}
+# elevation_url = "https://elevation.example.com/world/elevation"
+
+# Optional: Flightradar24 in-flight ADS-B lookup when a flight event is active on Calendar.
+# Store the API token in macOS login Keychain (never in this file):
+#   security add-generic-password -U -s fr24-api -a location-inserter -w "<token>"
+# enable_flight_lookup = true
+# flight_calendars = ["Personal", "Travel"]
+# flight_window_buffer_minutes = 45
+# fr24_keychain_service = "fr24-api"
+# fr24_keychain_account = "location-inserter"

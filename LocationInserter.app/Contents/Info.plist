@@ -18,5 +18,9 @@
     <string>Location Inserter needs your location to insert coordinates into emails.</string>
     <key>NSLocationUsageDescription</key>
     <string>Location Inserter needs your location to insert coordinates into emails.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Location Inserter checks active flight events to resolve live in-flight position and altitude.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Location Inserter checks active flight events to resolve live in-flight position and altitude.</string>
 </dict>
 </plist>

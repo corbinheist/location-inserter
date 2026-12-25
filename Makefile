@@ -2,6 +2,7 @@ VERSION ?= dev
 
 BUILD_DIR = LocationInserter.app/Contents/MacOS
 SWIFT_FLAGS = -framework CoreLocation
+FLIGHT_SWIFT_FLAGS = -framework EventKit
 
 .PHONY: build install clean test lint lint-fix release release-check render-writer install-writer uninstall-writer
 
@@ -24,6 +25,16 @@ build:
 		$(BUILD_DIR)/get_location_x86_64 \
 		-output $(BUILD_DIR)/get_location
 	rm $(BUILD_DIR)/get_location_arm64 $(BUILD_DIR)/get_location_x86_64
+	swiftc get_active_flight.swift -o $(BUILD_DIR)/get_active_flight_arm64 \
+		-target arm64-apple-macosx14.0 $(FLIGHT_SWIFT_FLAGS)
+	swiftc get_active_flight.swift -o $(BUILD_DIR)/get_active_flight_x86_64 \
+		-target x86_64-apple-macosx14.0 $(FLIGHT_SWIFT_FLAGS)
+	lipo -create \
+		$(BUILD_DIR)/get_active_flight_arm64 \
+		$(BUILD_DIR)/get_active_flight_x86_64 \
+		-output $(BUILD_DIR)/get_active_flight
+	rm $(BUILD_DIR)/get_active_flight_arm64 $(BUILD_DIR)/get_active_flight_x86_64
+	codesign -s - --force $(BUILD_DIR)/get_active_flight
 	codesign -s - --force LocationInserter.app
 
 install: build
@@ -36,12 +47,12 @@ test:
 lint:
 	uv run --with ruff ruff check .
 	uv run --with ruff ruff format --check .
-	swiftformat --lint get_location.swift
+	swiftformat --lint get_location.swift get_active_flight.swift
 
 lint-fix:
 	uv run --with ruff ruff check --fix .
 	uv run --with ruff ruff format .
-	swiftformat get_location.swift
+	swiftformat get_location.swift get_active_flight.swift
 
 release: clean build
 	tar czf location-inserter-$(VERSION).tar.gz \
